@@ -15,6 +15,7 @@ platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
 mkdir -p "$work/image/$platform"
 cp "$binary" "$work/image/$platform/lobbybox"
 chmod 755 "$work/image/$platform/lobbybox"
+[ -f "$here/NOTICES" ] || make -C "$here" notices
 cp "$here/LICENSE" "$here/NOTICES" "$work/image/$platform/"
 cp "$here/Dockerfile" "$work/"
 docker build --quiet --build-arg TARGETPLATFORM="$platform" -t "$image" "$work" > /dev/null
