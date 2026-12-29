@@ -19,7 +19,8 @@ interface LobbyEvents {
   reconnecting: [];
   reconnected: [];
   problem: [type: string, message: string];
-  close: [reason: string];
+  refused: [data: unknown, type: string, message: string];
+  close: [reason: "left" | "gone" | "elsewhere"];
 }
 
 interface LobbyJoinOptions {

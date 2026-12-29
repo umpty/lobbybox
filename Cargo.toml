@@ -57,4 +57,5 @@ strip = "debuginfo"
 
 [dev-dependencies]
 futures-util = "0.3.34"
+tokio = { version = "1.55.0", features = ["test-util"] }
 tokio-tungstenite = "0.30.0"

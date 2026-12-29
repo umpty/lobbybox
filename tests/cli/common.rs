@@ -119,8 +119,9 @@ impl Client {
     }
 
     pub(crate) async fn next(&mut self) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(10), self.socket.next())
+            let message = tokio::time::timeout_at(deadline, self.socket.next())
                 .await
                 .expect("a message arrives in time")
                 .expect("the socket is open")
@@ -142,8 +143,9 @@ impl Client {
     }
 
     pub(crate) async fn closed(&mut self) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            match tokio::time::timeout(Duration::from_secs(10), self.socket.next()).await {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
                 Err(_) => return false,
                 Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return true,
                 Ok(Some(Ok(_))) => {}
@@ -324,4 +326,10 @@ pub(crate) async fn two_players(
     let two = second.join(game, json!({"code": code})).await;
     first.next_of("join").await;
     (first, one, second, two, code)
+}
+
+pub(crate) async fn within<T>(what: &str, work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not happen within 10 seconds"))
 }

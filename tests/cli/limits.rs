@@ -215,11 +215,14 @@ async fn a_player_who_never_reads_is_dropped_and_the_room_goes_on() {
     }
     assert!(away, "the room noticed that one player did not read");
     sender.send(json!({"t": "send", "data": "after"})).await;
-    loop {
-        if reader.next_of("msg").await["data"] == "after" {
-            break;
+    crate::common::within("the awaited state", async {
+        loop {
+            if reader.next_of("msg").await["data"] == "after" {
+                break;
+            }
         }
-    }
+    })
+    .await;
     server.stop().await;
 }
 
@@ -241,12 +244,15 @@ async fn one_address_cannot_hold_more_connections_than_allowed() {
     assert_eq!(answer.status, 429);
     assert!(answer.headers.contains_key("retry-after"));
     drop(held);
-    loop {
-        if get(&server, "/healthz").await.status == 200 {
-            break;
+    crate::common::within("the awaited state", async {
+        loop {
+            if get(&server, "/healthz").await.status == 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
     server.stop().await;
 }
 

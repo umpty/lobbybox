@@ -65,6 +65,7 @@ async fn connect(options: &Options, source: Option<std::net::IpAddr>) -> Option<
         socket.bind(std::net::SocketAddr::new(source, 0)).ok()?;
     }
     let stream = socket.connect(address).await.ok()?;
+    stream.set_nodelay(true).ok()?;
     tokio_tungstenite::client_async(request, stream)
         .await
         .ok()

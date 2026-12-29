@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::sleep_until;
+use tokio::time::{Instant as Clock, sleep_until};
 
 use crate::limits::Bucket;
 use crate::names::{self, NameError};
@@ -19,6 +19,7 @@ pub(crate) struct Meta {
     pub(crate) players: AtomicU32,
     pub(crate) present: AtomicU32,
     pub(crate) messages: AtomicU64,
+    pub(crate) sleeping_since: std::sync::atomic::AtomicI64,
     pub(crate) created: Instant,
 }
 
@@ -52,6 +53,14 @@ pub(crate) enum Cmd {
         n: Option<u64>,
         data: Box<RawValue>,
     },
+    Refuse {
+        player: u32,
+        conn: u64,
+        n: u64,
+        kind: &'static str,
+        message: &'static str,
+    },
+    Evict,
     Leave {
         player: u32,
         conn: u64,
@@ -71,6 +80,8 @@ pub(crate) struct Handle {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) hold: Duration,
+    pub(crate) sleep: Duration,
+    pub(crate) max_message: usize,
     pub(crate) free_names: bool,
     pub(crate) room_rate: f64,
     pub(crate) inbox: usize,
@@ -81,11 +92,13 @@ struct Player {
     name: String,
     secret: String,
     conn: Option<Conn>,
-    away_since: Option<Instant>,
+    keep_until: Option<Clock>,
     last_n: u64,
 }
 
 struct Room {
+    asleep: bool,
+    on_sleep: Box<dyn Fn() + Send>,
     loaned_from: Option<u32>,
     meta: Arc<Meta>,
     settings: Settings,
@@ -102,6 +115,7 @@ pub(crate) fn spawn(
     public: bool,
     max: u32,
     settings: Settings,
+    on_sleep: impl Fn() + Send + 'static,
     on_close: impl FnOnce() + Send + 'static,
 ) -> Handle {
     let now = Instant::now();
@@ -113,10 +127,13 @@ pub(crate) fn spawn(
         players: AtomicU32::new(0),
         present: AtomicU32::new(0),
         messages: AtomicU64::new(0),
+        sleeping_since: std::sync::atomic::AtomicI64::new(0),
         created: now,
     });
     let (commands, inbox) = mpsc::channel(settings.inbox);
     let room = Room {
+        asleep: false,
+        on_sleep: Box::new(on_sleep),
         meta: Arc::clone(&meta),
         settings,
         players: Vec::new(),
@@ -147,12 +164,13 @@ impl Room {
                 },
                 () = async {
                     match deadline {
-                        Some(at) => sleep_until(at.into()).await,
+                        Some(at) => sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => self.expire(Instant::now()),
+                } => self.expire(Clock::now()),
             }
             self.publish();
+            self.rest();
             if self.players.is_empty() {
                 break;
             }
@@ -175,6 +193,21 @@ impl Room {
             .store(u32::try_from(here).unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 
+    fn rest(&mut self) {
+        let asleep =
+            !self.players.is_empty() && self.players.iter().all(|player| player.conn.is_none());
+        if asleep && !self.asleep {
+            self.meta
+                .sleeping_since
+                .store(crate::util::unix_now().max(1), Ordering::Relaxed);
+            self.asleep = true;
+            (self.on_sleep)();
+        } else if !asleep && self.asleep {
+            self.meta.sleeping_since.store(0, Ordering::Relaxed);
+            self.asleep = false;
+        }
+    }
+
     fn handle(&mut self, command: Cmd) {
         match command {
             Cmd::Join { conn, name, reply } => {
@@ -194,6 +227,18 @@ impl Room {
                 n,
                 data,
             } => self.relay(player, conn, to, n, &data),
+            Cmd::Refuse {
+                player,
+                conn,
+                n,
+                kind,
+                message,
+            } => self.refuse(player, conn, n, kind, message),
+            Cmd::Evict => {
+                if self.players.iter().all(|player| player.conn.is_none()) {
+                    self.players.clear();
+                }
+            }
             Cmd::Leave { player, conn } => {
                 if self.owns(player, conn) {
                     self.remove(player);
@@ -239,6 +284,9 @@ impl Room {
             host: self.host,
             public: self.meta.public,
             hold: self.settings.hold.as_secs(),
+            sleep: self.settings.sleep.as_secs(),
+            last_n: player.last_n,
+            max: self.settings.max_message,
             back,
             players: &members,
         })
@@ -259,7 +307,7 @@ impl Room {
             name: name.clone(),
             secret: hex(&random_bytes::<24>()),
             conn: Some(conn),
-            away_since: None,
+            keep_until: None,
             last_n: 0,
         });
         let index = self.players.len() - 1;
@@ -279,8 +327,11 @@ impl Room {
         }
         let index = found.ok_or(Refuse::NoRoomOrSecret)?;
         let id = self.players[index].id;
+        if let Some(old) = self.players[index].conn.as_ref() {
+            _ = old.outbox.try_send(protocol::replaced());
+        }
         self.players[index].conn = Some(conn);
-        self.players[index].away_since = None;
+        self.players[index].keep_until = None;
         if self.loaned_from == Some(id) {
             self.loaned_from = None;
             self.host = id;
@@ -323,10 +374,21 @@ impl Room {
         if self.players[index].conn.take().is_none() {
             return;
         }
-        self.players[index].away_since = Some(Instant::now());
+        self.players[index].keep_until = Some(Clock::now() + self.settings.hold);
         let id = self.players[index].id;
         self.broadcast(None, &protocol::event("away", id, None));
         self.fix_host(true);
+        self.sleep_if_empty();
+    }
+
+    fn sleep_if_empty(&mut self) {
+        if self.players.is_empty() || self.players.iter().any(|player| player.conn.is_some()) {
+            return;
+        }
+        let until = Clock::now() + self.settings.sleep;
+        for player in &mut self.players {
+            player.keep_until = Some(player.keep_until.map_or(until, |old| old.max(until)));
+        }
     }
 
     fn remove(&mut self, id: u32) {
@@ -339,6 +401,7 @@ impl Room {
         }
         self.broadcast(None, &protocol::event("left", id, None));
         self.fix_host(true);
+        self.sleep_if_empty();
     }
 
     fn fix_host(&mut self, announce: bool) {
@@ -382,31 +445,55 @@ impl Room {
         }
     }
 
-    fn next_expiry(&self) -> Option<Instant> {
+    fn next_expiry(&self) -> Option<Clock> {
         if self.players.is_empty() {
-            return Some(self.meta.created + Duration::from_secs(10));
+            return Some(Clock::from_std(self.meta.created) + Duration::from_secs(10));
         }
         self.players
             .iter()
-            .filter_map(|player| player.away_since)
-            .map(|since| since + self.settings.hold)
+            .filter_map(|player| player.keep_until)
             .min()
     }
 
-    fn expire(&mut self, now: Instant) {
+    fn expire(&mut self, now: Clock) {
         let gone: Vec<u32> = self
             .players
             .iter()
             .filter(|player| {
-                player.conn.is_none()
-                    && player
-                        .away_since
-                        .is_some_and(|since| since + self.settings.hold <= now)
+                player.conn.is_none() && player.keep_until.is_some_and(|until| until <= now)
             })
             .map(|player| player.id)
             .collect();
         for id in gone {
             self.remove(id);
+        }
+    }
+
+    fn refuse(
+        &mut self,
+        player: u32,
+        conn: u64,
+        n: u64,
+        kind: &'static str,
+        message: &'static str,
+    ) {
+        if !self.owns(player, conn) {
+            return;
+        }
+        let Some(sender) = self.index_of(player) else {
+            return;
+        };
+        let last = self.players[sender].last_n;
+        if n <= last {
+            self.push(sender, protocol::ack(n));
+        } else if n == last + 1 {
+            self.players[sender].last_n = n;
+            self.push(sender, protocol::refused(n, kind, message));
+        } else {
+            self.push(
+                sender,
+                protocol::failure("again", "an earlier message is missing: send from there"),
+            );
         }
     }
 
@@ -438,10 +525,6 @@ impl Room {
             );
             return;
         }
-        if let Some(n) = n {
-            self.players[sender].last_n = n;
-            self.push(sender, protocol::ack(n));
-        }
         let targets: Vec<u32> = match to {
             To::All => self
                 .players
@@ -456,12 +539,19 @@ impl Room {
             .into_iter()
             .filter(|id| self.players.iter().any(|p| p.id == *id && p.conn.is_some()))
             .collect();
+        if let Some(n) = n {
+            self.players[sender].last_n = n;
+        }
         if present.is_empty() {
-            self.push(
-                sender,
-                protocol::failure("no_player", "nobody to receive it"),
-            );
+            let told = match n {
+                Some(n) => protocol::refused(n, "no_player", "nobody to receive it"),
+                None => protocol::failure("no_player", "nobody to receive it"),
+            };
+            self.push(sender, told);
             return;
+        }
+        if let Some(n) = n {
+            self.push(sender, protocol::ack(n));
         }
         self.seq += 1;
         self.meta.messages.fetch_add(1, Ordering::Relaxed);
@@ -483,6 +573,8 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             hold: Duration::from_secs(60),
+            sleep: Duration::from_mins(30),
+            max_message: 16384,
             free_names: false,
             room_rate: 1000.0,
             inbox: 64,
@@ -511,7 +603,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_end_of_an_old_connection_does_not_touch_the_player_who_came_back() {
-        let handle = spawn("BCDF".into(), "g".into(), false, 8, settings(), || {});
+        let handle = spawn(
+            "BCDF".into(),
+            "g".into(),
+            false,
+            8,
+            settings(),
+            || {},
+            || {},
+        );
         let (player, mut first) = join(&handle, 1).await;
         let secret = {
             let text = first.recv().await.unwrap();
@@ -554,5 +654,55 @@ mod tests {
             3,
             "the end of the current connection does count"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_maker_locks_the_phone_the_friend_comes_after_five_minutes_the_maker_after_six() {
+        let config = crate::config::Config::new(
+            std::path::PathBuf::new(),
+            std::collections::BTreeMap::new(),
+            Vec::new(),
+        );
+        let kept = Settings {
+            hold: config.hold,
+            sleep: config.sleep,
+            ..settings()
+        };
+        let handle = spawn("BCDF".into(), "g".into(), false, 2, kept, || {}, || {});
+        let (maker, mut first) = join(&handle, 1).await;
+        let welcome: serde_json::Value =
+            serde_json::from_str(&first.recv().await.unwrap()).unwrap();
+        let secret = welcome["secret"].as_str().unwrap().to_string();
+        handle
+            .commands
+            .send(Cmd::Gone {
+                player: maker,
+                conn: 1,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_mins(5)).await;
+        let (friend, mut second) = join(&handle, 2).await;
+        let seen: serde_json::Value = serde_json::from_str(&second.recv().await.unwrap()).unwrap();
+        assert_eq!(seen["players"].as_array().unwrap().len(), 2);
+        assert_eq!(seen["host"], friend);
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let (conn, mut third) = conn(3);
+        let (reply, answer) = oneshot::channel();
+        handle
+            .commands
+            .send(Cmd::Back {
+                conn,
+                secret,
+                reply,
+            })
+            .await
+            .unwrap();
+        assert_eq!(answer.await.unwrap().unwrap(), maker);
+        let back: serde_json::Value = serde_json::from_str(&third.recv().await.unwrap()).unwrap();
+        assert_eq!(back["host"], maker, "the maker is host again");
+        assert_eq!(back["players"].as_array().unwrap().len(), 2);
     }
 }

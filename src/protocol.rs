@@ -194,6 +194,9 @@ struct Joined<'a> {
     host: u32,
     public: bool,
     hold: u64,
+    sleep: u64,
+    last_n: u64,
+    max: usize,
     back: bool,
     players: &'a [Member<'a>],
 }
@@ -213,6 +216,14 @@ struct Delivery<'a> {
     from: u32,
     to: &'a str,
     data: &'a RawValue,
+}
+
+#[derive(Serialize)]
+struct Refused<'a> {
+    t: &'static str,
+    n: u64,
+    r#type: &'a str,
+    message: &'a str,
 }
 
 #[derive(Serialize)]
@@ -241,6 +252,9 @@ pub(crate) struct JoinedView<'a> {
     pub(crate) host: u32,
     pub(crate) public: bool,
     pub(crate) hold: u64,
+    pub(crate) sleep: u64,
+    pub(crate) last_n: u64,
+    pub(crate) max: usize,
     pub(crate) back: bool,
     pub(crate) players: &'a [Member<'a>],
 }
@@ -256,6 +270,9 @@ pub(crate) fn joined(view: &JoinedView<'_>) -> Arc<str> {
         host: view.host,
         public: view.public,
         hold: view.hold,
+        sleep: view.sleep,
+        last_n: view.last_n,
+        max: view.max,
         back: view.back,
         players: view.players,
     })
@@ -273,6 +290,19 @@ pub(crate) fn delivery(seq: u64, from: u32, to: &str, data: &RawValue) -> Arc<st
         to,
         data,
     })
+}
+
+pub(crate) fn refused(n: u64, kind: &str, message: &str) -> Arc<str> {
+    text(&Refused {
+        t: "refused",
+        n,
+        r#type: kind,
+        message,
+    })
+}
+
+pub(crate) fn replaced() -> Arc<str> {
+    Arc::from("{\"t\":\"replaced\"}")
 }
 
 pub(crate) fn ack(n: u64) -> Arc<str> {

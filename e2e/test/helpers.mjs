@@ -13,27 +13,57 @@ export function publishBlank() {
   publish("blank.html", `<!doctype html><html><body><script src="http://localhost:7878/lobby.js"></script></body></html>`);
 }
 
+const opened = new Set();
+
+export async function closeAll() {
+  await Promise.all([...opened].map((context) => context.close()));
+  opened.clear();
+}
+
+export async function useLibrary(target) {
+  const other = process.env.LOBBYBOX_E2E_LIB;
+  if (other) {
+    await target.route("**/lobby.js", (route) => route.fulfill({ contentType: "text/javascript", body: readFileSync(other, "utf8") }));
+  }
+}
+
 export async function player(browser, game, code) {
   publishBlank();
   const context = await browser.newContext();
-  if (process.env.LOBBYBOX_E2E_LIB) {
-    await context.route("**/lobby.js", (route) => route.fulfill({ contentType: "text/javascript", body: readFileSync(process.env.LOBBYBOX_E2E_LIB, "utf8") }));
-  }
+  opened.add(context);
+  await useLibrary(context);
   const page = await context.newPage();
   await page.goto(blank);
   await page.evaluate(
     async ([game, code]) => {
       window.room = await lobby.join(game, code ? { code } : {});
-      window.got = [];
-      window.events = [];
-      window.room.on("message", (from, data, meta) => window.got.push({ from, data, seq: meta.seq }));
-      for (const name of ["join", "away", "back", "host", "leave", "reconnecting", "reconnected", "problem"]) {
-        window.room.on(name, (...args) => window.events.push([name, ...args.map((a) => (a && typeof a === "object" ? (a.id ?? null) : a))]));
-      }
     },
     [game, code ?? null],
   );
+  await listen(page);
   return page;
+}
+
+export async function listen(page) {
+  await page.evaluate(() => {
+    window.got = [];
+    window.events = [];
+    window.room.on("message", (from, data, meta) => window.got.push({ from, data, seq: meta.seq }));
+    for (const name of ["join", "away", "back", "host", "leave", "reconnecting", "reconnected", "problem", "refused", "close"]) {
+      try {
+        window.room.on(name, (...args) => window.events.push([name, ...args.map((a) => (a && typeof a === "object" ? (a.id ?? a) : a))]));
+      } catch {
+        continue;
+      }
+    }
+  });
+}
+
+export async function resume(page, game) {
+  await page.evaluate(async (game) => {
+    window.room = await lobby.resume(game);
+  }, game);
+  await listen(page);
 }
 
 export async function pair(browser, game = "snake") {

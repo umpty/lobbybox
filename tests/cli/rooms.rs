@@ -227,19 +227,31 @@ async fn an_empty_room_leaves_nothing_behind() {
 }
 
 #[tokio::test]
-async fn a_room_where_everybody_vanished_is_removed_after_the_hold() {
-    let server = Server::with(|config| config.hold = Duration::from_secs(1)).await;
+async fn a_room_where_everybody_vanished_is_removed_after_the_sleep() {
+    let server = Server::with(|config| {
+        config.hold = Duration::from_secs(1);
+        config.sleep = Duration::from_secs(1);
+    })
+    .await;
     let mut client = server.connect().await;
     let joined = client.join("snake", json!({"public": true})).await;
     client.drop_connection();
     let code = joined["code"].as_str().unwrap().to_string();
-    loop {
-        let rooms = get(&server, "/v1/games/snake/rooms").await.json();
-        if rooms["rooms"].as_array().unwrap().is_empty() {
-            break;
+    let key = server.running.admin_key().to_string();
+    crate::common::within("the empty room being removed", async {
+        while crate::common::admin(&server, "GET", "/admin/api/status", Some(&key))
+            .await
+            .json()["rooms_open"]
+            != 0
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await;
+    assert_eq!(
+        get(&server, "/v1/games/snake/rooms").await.json()["rooms"],
+        json!([])
+    );
     let mut seeker = server.connect().await;
     seeker
         .send(json!({"t": "join", "game": "snake", "code": code}))
@@ -281,12 +293,15 @@ async fn public_rooms_are_listed_until_they_are_full_and_private_ones_never() {
         third.join("tiny", json!({"code": code})).await["type"],
         "room_full"
     );
-    loop {
-        if get(&server, "/v1/games/tiny/rooms").await.json()["rooms"] == json!([]) {
-            break;
+    crate::common::within("the awaited state", async {
+        loop {
+            if get(&server, "/v1/games/tiny/rooms").await.json()["rooms"] == json!([]) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
     assert_eq!(
         get(&server, "/v1/games/snake/rooms").await.json()["rooms"],
         json!([])
@@ -474,12 +489,15 @@ async fn one_address_cannot_fill_the_table_of_rooms() {
     assert_eq!(third.join("snake", json!({})).await["type"], "busy");
     let held = kept.remove(0);
     held.drop_connection();
-    loop {
-        let mut again = server.connect().await;
-        if again.join("snake", json!({})).await["t"] == "joined" {
-            break;
+    crate::common::within("the awaited state", async {
+        loop {
+            let mut again = server.connect().await;
+            if again.join("snake", json!({})).await["t"] == "joined" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
     server.stop().await;
 }

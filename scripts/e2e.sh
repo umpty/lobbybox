@@ -10,6 +10,7 @@ if [ -z "${LOBBYBOX_LINUX_BIN:-}" ]; then
   exit 2
 fi
 docker cp "$LOBBYBOX_LINUX_BIN" "$name:/app/target/release/lobbybox"
-(cd "$here" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - e2e example 2> /dev/null || tar -cf - e2e example) | docker cp - "$name:/app"
+(cd "$here" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - e2e example README.md 2> /dev/null || tar -cf - e2e example README.md) | docker cp - "$name:/app"
 docker exec -w /app/e2e "$name" npm ci --no-audit --no-fund > /dev/null
 docker exec -w /app/e2e "$name" npx playwright test
+docker exec -w /app/e2e "$name" npx playwright test -c example.config.mjs

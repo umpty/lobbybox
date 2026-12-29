@@ -583,6 +583,7 @@ async fn admin_status(
         "games": app.config.games.keys().collect::<Vec<_>>(),
         "rooms": rooms,
         "rooms_open": metas.len(),
+        "rooms_asleep": app.hub.asleep(),
         "rooms_shown": metas.len().min(500),
         "players_here": players_here,
         "sockets": app.stats.sockets.load(load),
@@ -591,6 +592,7 @@ async fn admin_status(
         "scores_stored": total,
         "since_start": {
             "connections": app.stats.connections.load(load),
+            "tuned": app.stats.tuned.load(load),
             "rooms": app.stats.rooms_created.load(load),
             "joins": app.stats.joins.load(load),
             "scores": app.stats.scores.load(load),
