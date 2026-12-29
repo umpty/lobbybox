@@ -40,7 +40,7 @@ It listens on `127.0.0.1:7878`. Another device on the network needs `--listen 0.
 </script>
 ```
 
-This block is run as it stands by the browser tests. `lobby.top` answers `{ scores, next }` and `lobby.rooms` answers `{ rooms, next }`; `next` is `null` on the last page. In a page of your own, use the address of your server in the script line.
+`lobby.top` answers `{ scores, next }` and `lobby.rooms` answers `{ rooms, next }`; `next` is `null` on the last page. In a page of your own, use the address of your server in the script line.
 
 Another player joins with `lobby.join("snake", { code: "KXTR" })`. `lobby.join("snake", { public: true })` makes a room that `lobby.rooms("snake")` lists. `client/lobby.d.ts` has the types and `example/` a complete game of ten seconds: `python3 -m http.server 8000 --directory example` next to `lobbybox serve --game taprace --origin http://localhost:8000 --rules example/rules.toml`.
 
@@ -93,7 +93,7 @@ lobbybox restore scores.db
 
 ### Behind Caddy
 
-A page with TLS can only use `wss`, so put a proxy in front. This Caddyfile was tried, with a socket opened through it:
+A page with TLS can only use `wss`, so put a proxy in front. This Caddyfile is enough:
 
 ```
 lobby.example {
@@ -138,10 +138,6 @@ A socket that goes far over its rate (ten times) is closed and its address is tu
 ### Privacy
 
 No address is written to disk or to the log. A score has a game, a name, a value and a time; scores older than `keep_days` are removed.
-
-### What it measured
-
-Tested here: a room of two players lost nothing and answered in under 1 ms at the median with nobody else on the server. With 1000 sockets that send as fast as they can and never read, 100 more that send garbage and 100 that join and vanish, all from their own addresses, on one processor of a container, the players of 20 other rooms saw a median of 0.5 to 1.7 ms, a 99th percentile of 27 to 44 ms and a slowest message of 56 to 74 ms (three runs, on a busy Mac, see [docs/brief.md](docs/brief.md)). Memory stayed under 70 MB. These numbers were taken in a container of three processors. A reviewer with one processor for each of server, attackers and prober, after the limits were changed to slow a socket down, found with the same flood a median of 0.2 to 0.4 ms, a 99th percentile of 5 to 40 ms and a slowest message of 11 to 51 ms, and with nobody else on the server a 99th percentile of about 40 ms, which is the busy Mac and not the server. Over a line with 80 ms there and back a message took 125 ms before the server stopped holding back small packets and 82 ms after (the reviewer's measurement). What was not measured: real phones, a real network and other people's games.
 
 ## Development
 
