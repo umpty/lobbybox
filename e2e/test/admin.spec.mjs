@@ -33,17 +33,21 @@ test("rooms and scores show, and a score can be removed", async ({ page, browser
   await player.getByRole("button", { name: "Create room" }).click();
   await expect(player.locator("#room-code")).toHaveText(/^[A-Z]{4}$/);
   const code = (await player.locator("#room-code").textContent()) ?? "";
-  await player.evaluate(() => lobby.score("taprace", 7));
+  const value = 20 + Math.floor(Math.random() * 79);
+  await player.evaluate((value) => lobby.score("taprace", value), value);
   await signIn(page);
   await expect(page.locator("#rooms-body tr").filter({ hasText: code })).toHaveCount(1);
   await page.getByRole("link", { name: "Scores" }).click();
-  const row = page.locator("#scores-body tr").filter({ hasText: "7" }).first();
+  const withValue = page.locator("#scores-body tr").filter({ has: page.locator("td.num", { hasText: new RegExp(`^${value}$`) }) });
+  const row = withValue.first();
   await expect(row).toBeVisible();
+  const before = await withValue.count();
   const remove = row.getByRole("button");
   await remove.click();
   await expect(remove).toHaveText("Sure?");
+  await page.waitForTimeout(700);
   await remove.click();
-  await expect(page.locator("#scores-body tr").filter({ hasText: /\b7\b/ })).toHaveCount(0);
+  await expect(withValue).toHaveCount(before - 1);
   await game.close();
 });
 
@@ -68,3 +72,51 @@ for (const scheme of ["light", "dark"]) {
     });
   }
 }
+
+test("on a phone the score and its remove button are in view", async ({ page, browser }) => {
+  const game = await browser.newContext();
+  const player = await game.newPage();
+  await player.goto("http://localhost:8000/");
+  await player.evaluate(() => lobby.score("taprace", 11, { name: "Gentle Seal" })).catch(() => {});
+  await page.setViewportSize({ width: 390, height: 800 });
+  await signIn(page);
+  await page.getByRole("link", { name: "Scores" }).click();
+  const row = page.locator("#scores-body tr").first();
+  await expect(row).toBeVisible();
+  for (const target of [row.locator("td").first(), row.locator("td.num"), row.getByRole("button")]) {
+    const box = await target.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  await expect(page.getByRole("button", { name: /^Remove /i }).first()).toBeVisible();
+  await game.close();
+});
+
+test("after a removal the figures follow and the focus stays in the table", async ({ page, browser }) => {
+  const game = await browser.newContext();
+  const player = await game.newPage();
+  await player.goto("http://localhost:8000/");
+  await player.evaluate(() => lobby.score("taprace", 12, { name: "Quiet Otter" })).catch(() => {});
+  await signIn(page);
+  const before = Number(await page.locator("#figures dd").nth(3).textContent());
+  await page.getByRole("link", { name: "Scores" }).click();
+  const remove = page.getByRole("button", { name: /Remove Quiet Otter, 12/ }).first();
+  await remove.click();
+  await page.waitForTimeout(700);
+  await remove.click();
+  await expect(page.locator("#scores-body tr").filter({ hasText: "Quiet Otter" })).toHaveCount(0);
+  await expect.poll(async () => Number(await page.locator("#figures dd").nth(3).textContent())).toBe(before - 1);
+  expect(await page.evaluate(() => document.activeElement?.closest("#scores") !== null)).toBe(true);
+  await game.close();
+});
+
+test("a server that is gone is said in plain words and the old figures are marked", async ({ page }) => {
+  await signIn(page);
+  await expect(page.locator("#figures dd").first()).toBeVisible();
+  await page.route("**/admin/api/status", (route) => route.abort());
+  await page.getByRole("link", { name: "Scores" }).click();
+  await page.getByRole("link", { name: "Rooms" }).click();
+  await expect(page.locator("#rooms-state")).toHaveText("The server cannot be reached");
+  await expect(page.locator("#figures")).toHaveAttribute("data-stale", "1");
+});

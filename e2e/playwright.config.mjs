@@ -13,7 +13,7 @@ export default defineConfig({
   use: { launchOptions: { args: [] }, trace: "off" },
   webServer: [
     {
-      command: `${binary} serve --game taprace --origin http://localhost:8000 --rules ../example/rules.toml --data ${data} --listen 127.0.0.1:7878 --joins-per-minute 1000 --scores-per-minute 1000`,
+      command: `${binary} serve --game taprace --game snake --origin http://localhost:8000 --rules ../example/rules.toml --data ${data} --listen 127.0.0.1:7878 --joins-per-minute 1000 --scores-per-minute 1000`,
       url: "http://127.0.0.1:7878/healthz",
       reuseExistingServer: false,
       stderr: "pipe",

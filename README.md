@@ -14,37 +14,44 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- lobbybox
 ```
 
-Run the same command again to update. With Homebrew: `brew install umpty/tap/lobbybox` and `brew upgrade`. As a container: `docker compose pull && docker compose up --detach` with the file below. There is no Windows build.
+Run the same command again to update. With Homebrew: `brew install umpty/tap/lobbybox` and `brew upgrade`. As a container: see below. There is no Windows build. Before the first release, build it with `cargo build --release`: the program is `target/release/lobbybox`.
 
 ## Usage
 
-Start the server for one game, naming the address its page is served from:
+Start the server for one game, naming the address its page is served from, letter for letter as the address bar shows it (`http://localhost:8000` and `http://127.0.0.1:8000` are two origins):
 
 ```sh
-lobbybox serve --game snake --origin https://snake.example
+lobbybox serve --game snake --origin http://localhost:8000
 ```
 
-Add one script to the page and call `join`:
+It listens on `127.0.0.1:7878`. Another device on the network needs `--listen 0.0.0.0:7878`. Add the script to the page and call `join`:
 
 ```html
-<script src="https://lobby.example/lobby.js"></script>
-<script>
-  const room = await lobby.join("snake");          // room.code is "KXTR"
-  room.on("message", (from, data) => move(from, data));
+<script src="http://localhost:7878/lobby.js"></script>
+<script type="module">
+  const room = await lobby.join("snake");
+  console.log(room.code);
+  room.on("message", (from, data) => console.log(from, data));
   room.send({ x: 4, y: 7 });
   await lobby.score("snake", 1840);
-  const top = await lobby.top("snake", { days: 7 });
+  const { scores } = await lobby.top("snake", { days: 7 });
+  console.log(scores);
 </script>
 ```
 
-Another player joins with `lobby.join("snake", { code: "KXTR" })`. `lobby.join("snake", { public: true })` makes a room that `lobby.rooms("snake")` lists. `client/lobby.d.ts` has the types and `example/` a complete game of ten seconds, started with `python3 -m http.server 8000 --directory example` next to `lobbybox serve --game taprace --origin http://localhost:8000 --rules example/rules.toml`.
+This block is run as it stands by the browser tests. `lobby.top` answers `{ scores, next }` and `lobby.rooms` answers `{ rooms, next }`; `next` is `null` on the last page. In a page of your own, use the address of your server in the script line.
+
+Another player joins with `lobby.join("snake", { code: "KXTR" })`. `lobby.join("snake", { public: true })` makes a room that `lobby.rooms("snake")` lists. `client/lobby.d.ts` has the types and `example/` a complete game of ten seconds: `python3 -m http.server 8000 --directory example` next to `lobbybox serve --game taprace --origin http://localhost:8000 --rules example/rules.toml`.
+
+**Speed.** A game may call `room.send` on every frame. The library sends at most 20 messages a second and keeps only the newest one for each receiver, so a position that is sent 60 times a second arrives 20 times a second and the last one is never lost. A game that needs every message, such as a move in a board game, calls `room.send(data, "all", { every: true })`: those wait in line, up to 200. The server slows down a socket that sends more than 30 messages or 32 KB a second by dropping the surplus and saying so, and only turns an address away for ten seconds when a socket sends ten times that.
 
 What a room does:
 
-- A room has a code of four letters. Whoever made it is host. When the host is gone the role passes to the next player who is present, at once.
-- A player who loses the connection keeps the place for 60 seconds and comes back by itself with the secret of the first join. The name is never enough.
-- A message goes to `all` (the sender too, with a number that is the same for everybody), to the `host` or to one player.
-- A room that is empty is gone. Nothing of a room is written to disk.
+- A room has a code of four letters. Whoever made it is host.
+- A player who loses the connection keeps the place for 60 seconds and comes back by itself with the secret of the first join. The name is never enough. The server notices a connection that went silent after 15 seconds (it pings every 5): until then the others see no change. Then they see the player away and, when it was the host, the role passes to the next player who is present.
+- Messages sent while a player was away are not replayed. The library emits `reconnected` and `room.lastSeq` holds the number of the last message that came: a game sends the whole state again when it sees `reconnected`, `back` or `join`.
+- A player who reloads the page is a new player and the old place is held for 60 seconds, so the room may show the player twice, and a full room may refuse until the ghost is gone. A host whose tab is hidden keeps the role as long as the connection answers: it is not given away because of a hidden tab.
+- A message goes to `all` (the sender too, with a number that is the same for everybody), to the `host` or to one player. Within a room the order is the same for everybody. Nothing of a room is written to disk, and a room that is empty is gone.
 
 The rules of a game are a file, one table per game:
 
@@ -64,11 +71,11 @@ lobbybox serve --game snake --origin https://snake.example --rules rules.toml
 
 A score outside `min` and `max`, too many in a minute from one name, or the same value again within `repeat_seconds` is refused. **A list of scores is for fun.** The game runs at the player, so anybody who can send a request can send a score that is within the rules. The rules keep out nonsense, not cheaters.
 
-Names come from a fixed list ("Calm Fox") unless you start with `--free-names`, which allows 16 letters, digits, spaces, hyphens and underscores. Messages that hold a link are not passed on unless you start with `--allow-links`. This looks at what a program can see: it does not read a text that was written to get around it.
+Names come from a fixed list of 400 ("Calm Fox") unless you start with `--free-names`, which allows 16 letters, digits, spaces, hyphens and underscores. With the list, strangers share names: two players called Calm Fox are one line on the list of best scores, and a name that others use can use up its scores of a minute. A game that wants a list that belongs to its players should use `--free-names`. Messages that hold a link are not passed on unless you start with `--allow-links`. This looks at what a program can see: it does not read a text that was written to get around it.
 
 ### Owner page
 
-`/admin` shows rooms, use and scores, and removes a score. It asks for a key, which the server wrote to `admin.key` in its data directory on the first start, readable by you only. The page keeps the key in memory and nowhere else.
+`/admin` shows rooms, use and scores, and removes a score. It asks for a key, which the server wrote to `admin.key` in its data directory on the first start, readable by you only: `lobbybox admin-key` prints it, in a container `docker compose exec lobbybox /usr/local/bin/lobbybox admin-key`. The page keeps the key in memory and nowhere else. It says when the database cannot be written, for example because the disk is full; the server logs it too, once a minute.
 
 ### Copy and restore
 
@@ -77,7 +84,7 @@ lobbybox backup scores.db
 lobbybox restore scores.db
 ```
 
-`backup` works while the server runs. `restore` names what it replaces, asks (or takes `--yes`) and keeps the earlier database as `lobbybox.db.before-restore`. A file that is not a sound database of this program is refused before anything changes.
+`backup` works while the server runs. `restore` names what it replaces, asks (or takes `--yes`) and keeps the earlier database as `lobbybox.db.before-restore-<time>`. Nothing that was kept is ever removed, so restoring a kept file brings back exactly what was there before. A file that is not a sound database of this program is refused before anything changes; a present database that is damaged is put aside as `lobbybox.db.damaged-<time>` and the restore goes on.
 
 ### Behind Caddy
 
@@ -89,7 +96,7 @@ lobby.example {
 }
 ```
 
-Start the server with `--behind-proxy` so that limits count the real address from `X-Forwarded-For`, and only then: otherwise anybody could name another address.
+Start the server with `--trust-proxy 127.0.0.1`, the address of the proxy as the server sees it (a network such as `172.16.0.0/12` also works, repeat the option for more). Then the limits count the address that the proxy passes on in `X-Forwarded-For`, for connections as well as for joins. A header from any other address is not believed. Without the option every player counts as the address of the proxy, and the server says so in its log when nearly all connections come from one address.
 
 ### Container
 
@@ -97,7 +104,7 @@ Start the server with `--behind-proxy` so that limits count the real address fro
 services:
   lobbybox:
     image: ghcr.io/umpty/lobbybox:latest
-    command: ["serve", "--game", "snake", "--origin", "https://snake.example", "--behind-proxy"]
+    command: ["serve", "--game", "snake", "--origin", "https://snake.example", "--trust-proxy", "172.16.0.0/12"]
     ports: ["127.0.0.1:7878:7878"]
     volumes: ["lobbybox:/home/nonroot"]
     read_only: true
@@ -117,11 +124,11 @@ volumes:
 |---|---|---|
 | Size of a message | 16 KB, checked before it is read | `--max-message` |
 | Messages and bytes a second, per socket | 30 and 32 KB | `--rate`, `--bytes-per-second` |
-| Connections, rooms, joins a minute, one address | 64, 16, 60 | `--per-address`, `--rooms-per-address`, `--joins-per-minute` |
+| Connections, rooms, joins a minute, one address (the address from the proxy when you named one) | 64, 16, 60 | `--per-address`, `--rooms-per-address`, `--joins-per-minute` |
 | Rooms and connections in all | 5000 and 4096 | `--max-rooms`, `--max-connections` |
 | Place kept after a lost connection | 60 seconds | `--hold` |
 
-A socket that keeps going over its rate is closed and its address is turned away for a minute, and so is an address that tries ten wrong room codes in a minute. Everybody behind one address shares that. The program makes its refusals in one shape: see [docs/errors.md](docs/errors.md). The interface is described in [docs/openapi.json](docs/openapi.json) and the messages on the socket in [docs/protocol.md](docs/protocol.md).
+A socket that goes far over its rate (ten times) is closed and its address is turned away for ten seconds; the library comes back by itself. An address that tries ten wrong room codes, or ten wrong secrets, in a minute is turned away for a minute. A player who comes back to a room that is gone, as after a restart of the server, is not counted. Everybody behind one address shares these limits. The program makes its refusals in one shape: see [docs/errors.md](docs/errors.md). The interface is described in [docs/openapi.json](docs/openapi.json) and the messages on the socket in [docs/protocol.md](docs/protocol.md).
 
 ### Privacy
 

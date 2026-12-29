@@ -21,16 +21,17 @@
 <main>
   <form id="gate" class="panel gate" autocomplete="off">
     <label for="key">Key</label>
-    <input id="key" type="password" autocomplete="current-password" spellcheck="false" required>
+    <input id="key" type="password" autocomplete="current-password" spellcheck="false" required autofocus>
     <button type="submit" class="primary">Open</button>
     <p id="gate-error" class="problem" role="alert" hidden></p>
   </form>
   <div id="app" hidden>
+    <p id="storage" class="problem" role="alert" hidden></p>
     <dl class="figures" id="figures"></dl>
     <section id="rooms" aria-labelledby="tab-rooms">
       <div class="panel" tabindex="0" role="region" aria-label="Rooms table">
         <table>
-          <thead><tr><th>Code</th><th>Game</th><th class="num">Players</th><th class="num">Here</th><th class="num">Messages</th><th class="num">Age</th></tr></thead>
+          <thead><tr><th>Code</th><th class="wide">Game</th><th class="num">Players</th><th class="num">Here</th><th class="num wide">Messages</th><th class="num wide">Age</th></tr></thead>
           <tbody id="rooms-body"></tbody>
         </table>
         <p id="rooms-state" class="state" role="status"></p>
@@ -41,9 +42,9 @@
         <label for="game">Game</label>
         <select id="game"><option value="">All</option></select>
       </div>
-      <div class="panel" tabindex="0" role="region" aria-label="Scores table">
+      <div class="panel" id="scores-panel" tabindex="0" role="region" aria-label="Scores table">
         <table>
-          <thead><tr><th>Name</th><th>Game</th><th class="num">Score</th><th>When</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+          <thead><tr><th>Name</th><th class="wide">Game</th><th class="num">Score</th><th class="wide">When</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
           <tbody id="scores-body"></tbody>
         </table>
         <p id="scores-state" class="state" role="status"></p>

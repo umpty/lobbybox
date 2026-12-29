@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,7 +75,7 @@ pub async fn start(config: Config) -> Result<Running, String> {
             hold: config.hold,
             free_names: config.free_names,
             room_rate: f64::from(config.room_rate),
-            inbox: 256,
+            inbox: config.room_inbox,
         },
         config.max_rooms,
     );
@@ -142,6 +142,7 @@ async fn accept_loop(
     let permits = Arc::new(Semaphore::new(app.config.max_connections));
     let router = http::router(Arc::clone(&app));
     let mut tasks = JoinSet::new();
+    let mut watch = OneAddress::default();
     loop {
         tokio::select! {
             _ = stopped.changed() => break,
@@ -156,7 +157,13 @@ async fn accept_loop(
                     turn_away(&stream, 5);
                     continue;
                 };
-                let guard = if app.config.behind_proxy {
+                if watch.see(peer.ip(), app.config.trust_proxy.is_empty()) {
+                    log::event(
+                        "nearly every connection comes from one address: when a proxy is in front, name it with --trust-proxy, or every player shares one set of limits",
+                        &[],
+                    );
+                }
+                let guard = if app.config.trusts(peer.ip()) {
                     None
                 } else {
                     match app.limits.open(peer.ip(), Instant::now()) {
@@ -188,4 +195,55 @@ async fn accept_loop(
     }
     tasks.abort_all();
     maintenance.abort();
+}
+
+#[derive(Default)]
+struct OneAddress {
+    seen: u32,
+    counts: std::collections::HashMap<IpAddr, u32>,
+}
+
+impl OneAddress {
+    const SAMPLE: u32 = 200;
+
+    fn see(&mut self, address: IpAddr, nobody_trusted: bool) -> bool {
+        if !nobody_trusted || self.seen >= Self::SAMPLE {
+            return false;
+        }
+        self.seen += 1;
+        *self.counts.entry(address).or_default() += 1;
+        if self.seen < Self::SAMPLE {
+            return false;
+        }
+        let top = self.counts.values().copied().max().unwrap_or(0);
+        self.counts.clear();
+        top * 100 >= Self::SAMPLE * 95
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::from([10, 0, 0, last])
+    }
+
+    #[test]
+    fn says_so_once_when_nearly_everything_comes_from_one_address() {
+        let mut watch = OneAddress::default();
+        let said: Vec<bool> = (0..300).map(|_| watch.see(ip(1), true)).collect();
+        assert_eq!(said.iter().filter(|said| **said).count(), 1);
+        assert!(said[199]);
+    }
+
+    #[test]
+    fn stays_quiet_for_many_addresses_and_when_a_proxy_is_named() {
+        let mut watch = OneAddress::default();
+        assert!(
+            !(0..300_u32).any(|number| watch.see(ip(u8::try_from(number % 50).unwrap()), true))
+        );
+        let mut named = OneAddress::default();
+        assert!(!(0..300).any(|_| named.see(ip(1), false)));
+    }
 }

@@ -48,10 +48,11 @@ declare class LobbyRoom {
   host: number;
   players: LobbyPlayer[];
   connected: boolean;
+  lastSeq: number;
   readonly isHost: boolean;
   on<K extends keyof LobbyEvents>(event: K, listener: (...args: LobbyEvents[K]) => void): () => void;
   off<K extends keyof LobbyEvents>(event: K, listener: (...args: LobbyEvents[K]) => void): void;
-  send(data: unknown, to?: "all" | "host" | number): boolean;
+  send(data: unknown, to?: "all" | "host" | number, options?: { every?: boolean }): boolean;
   leave(): void;
 }
 

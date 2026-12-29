@@ -1,6 +1,8 @@
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
 
@@ -42,9 +44,44 @@ impl From<rusqlite::Error> for StoreError {
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+#[derive(Default)]
+pub(crate) struct Health {
+    failing_since: AtomicI64,
+    last_logged: AtomicI64,
+}
+
+impl Health {
+    pub(crate) fn failing_since(&self) -> Option<i64> {
+        Some(self.failing_since.load(Ordering::Relaxed)).filter(|since| *since != 0)
+    }
+
+    fn record(&self, result: Result<(), &rusqlite::Error>) {
+        let now = crate::util::unix_now();
+        match result {
+            Ok(()) => self.failing_since.store(0, Ordering::Relaxed),
+            Err(error) => {
+                _ = self.failing_since.compare_exchange(
+                    0,
+                    now,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+                if now - self.last_logged.load(Ordering::Relaxed) >= 60 {
+                    self.last_logged.store(now, Ordering::Relaxed);
+                    crate::log::event(
+                        "the database could not be written",
+                        &[("error", &error.to_string())],
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     jobs: SyncSender<Job>,
+    health: Arc<Health>,
 }
 
 pub(crate) fn data_dir_ready(dir: &Path) -> Result<(), String> {
@@ -109,6 +146,7 @@ impl Store {
         data_dir_ready(dir)?;
         let mut conn = open_connection(&dir.join(DB_FILE))?;
         let (jobs, inbox) = mpsc::sync_channel::<Job>(512);
+        let health = Arc::new(Health::default());
         thread::Builder::new()
             .name("lobbybox-store".into())
             .spawn(move || {
@@ -117,7 +155,7 @@ impl Store {
                 }
             })
             .map_err(|error| error.to_string())?;
-        Ok(Self { jobs })
+        Ok(Self { jobs, health })
     }
 
     async fn run<T: Send + 'static>(
@@ -125,8 +163,11 @@ impl Store {
         work: impl FnOnce(&mut Connection) -> Result<T, rusqlite::Error> + Send + 'static,
     ) -> Result<T, StoreError> {
         let (reply, answer) = oneshot::channel();
+        let health = Arc::clone(&self.health);
         let job: Job = Box::new(move |conn| {
-            _ = reply.send(work(conn));
+            let result = work(conn);
+            health.record(result.as_ref().map(|_| ()));
+            _ = reply.send(result);
         });
         match self.jobs.try_send(job) {
             Ok(()) => {}
@@ -262,11 +303,12 @@ impl Store {
     }
 
     pub(crate) async fn ping(&self) -> Result<(), StoreError> {
-        self.run(|conn| {
-            conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
-                .map(|_| ())
-        })
-        .await
+        self.run(|conn| conn.pragma_update(None, "user_version", SCHEMA_VERSION))
+            .await
+    }
+
+    pub(crate) fn failing_since(&self) -> Option<i64> {
+        self.health.failing_since()
     }
 
     pub(crate) async fn count(&self) -> Result<i64, StoreError> {
@@ -278,6 +320,7 @@ impl Store {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checked {
     pub(crate) rows: i64,
+    pub(crate) digest: u64,
 }
 
 pub(crate) fn check_file(path: &Path) -> Result<Checked, String> {
@@ -312,10 +355,27 @@ pub(crate) fn check_file(path: &Path) -> Result<Checked, String> {
     if table.is_none() {
         return Err(format!("{}: no table of scores in it", path.display()));
     }
-    let rows = conn
-        .query_row("SELECT COUNT(*) FROM scores", [], |row| row.get(0))
+    let mut statement = conn
+        .prepare("SELECT id, game, name, value, at FROM scores ORDER BY id")
         .map_err(|error| error.to_string())?;
-    Ok(Checked { rows })
+    let mut rows = 0_i64;
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let mut seen = statement.query([]).map_err(|error| error.to_string())?;
+    while let Some(row) = seen.next().map_err(|error| error.to_string())? {
+        rows += 1;
+        let line = format!(
+            "{}|{}|{}|{}|{}\n",
+            row.get::<_, i64>(0).map_err(|error| error.to_string())?,
+            row.get::<_, String>(1).map_err(|error| error.to_string())?,
+            row.get::<_, String>(2).map_err(|error| error.to_string())?,
+            row.get::<_, i64>(3).map_err(|error| error.to_string())?,
+            row.get::<_, i64>(4).map_err(|error| error.to_string())?,
+        );
+        for byte in line.bytes() {
+            digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    Ok(Checked { rows, digest })
 }
 
 pub(crate) fn backup_to(data: &Path, target: &Path) -> Result<Checked, String> {
@@ -353,23 +413,53 @@ pub(crate) fn backup_to(data: &Path, target: &Path) -> Result<Checked, String> {
     result
 }
 
-pub(crate) fn restore_from(
-    source: &Path,
-    data: &Path,
-) -> Result<(Checked, Option<PathBuf>), String> {
+#[derive(Debug)]
+pub(crate) struct Restored {
+    pub(crate) checked: Checked,
+    pub(crate) kept: Option<PathBuf>,
+    pub(crate) damaged: Option<PathBuf>,
+}
+
+fn free_name(data: &Path, stem: &str) -> PathBuf {
+    let now = crate::util::unix_now();
+    let mut candidate = data.join(format!("{stem}-{now}"));
+    let mut number = 1;
+    while candidate.exists() {
+        candidate = data.join(format!("{stem}-{now}-{number}"));
+        number += 1;
+    }
+    candidate
+}
+
+fn put_aside(destination: &Path, data: &Path) -> Result<PathBuf, String> {
+    let aside = free_name(data, &format!("{DB_FILE}.damaged"));
+    fs::rename(destination, &aside)
+        .map_err(|error| format!("cannot move {} aside: {error}", destination.display()))?;
+    for extra in ["-wal", "-shm"] {
+        let old = data.join(format!("{DB_FILE}{extra}"));
+        if old.exists() {
+            let mut name = aside.clone().into_os_string();
+            name.push(extra);
+            fs::rename(&old, PathBuf::from(name)).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(aside)
+}
+
+pub(crate) fn restore_from(source: &Path, data: &Path) -> Result<Restored, String> {
     let incoming = check_file(source)?;
     data_dir_ready(data)?;
     let destination = data.join(DB_FILE);
-    let mut safety = None;
+    let mut kept = None;
+    let mut damaged = None;
     if destination.exists() {
-        check_file(&destination)
-            .map_err(|error| format!("the present database is not sound: {error}"))?;
-        let copy = data.join(format!("{DB_FILE}.before-restore"));
-        if copy.exists() {
-            fs::remove_file(&copy).map_err(|error| error.to_string())?;
+        if check_file(&destination).is_ok() {
+            let copy = free_name(data, &format!("{DB_FILE}.before-restore"));
+            backup_to(data, &copy)?;
+            kept = Some(copy);
+        } else {
+            damaged = Some(put_aside(&destination, data)?);
         }
-        backup_to(data, &copy)?;
-        safety = Some(copy);
     }
     let from = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| error.to_string())?;
@@ -384,7 +474,11 @@ pub(crate) fn restore_from(
     if after != incoming {
         return Err("the database after the restore does not match the file".to_string());
     }
-    Ok((after, safety))
+    Ok(Restored {
+        checked: after,
+        kept,
+        damaged,
+    })
 }
 
 #[cfg(test)]
@@ -516,7 +610,7 @@ mod tests {
             .await
             .unwrap();
         let file = path.join("copy.db");
-        assert_eq!(backup_to(&path, &file).unwrap(), Checked { rows: 1 });
+        assert_eq!(backup_to(&path, &file).unwrap().rows, 1);
         assert!(
             backup_to(&path, &file)
                 .unwrap_err()
@@ -526,9 +620,9 @@ mod tests {
             .add("g".into(), "b".into(), 10, rules(), 100)
             .await
             .unwrap();
-        let (after, safety) = restore_from(&file, &path).unwrap();
-        assert_eq!(after.rows, 1);
-        assert_eq!(check_file(&safety.unwrap()).unwrap().rows, 2);
+        let restored = restore_from(&file, &path).unwrap();
+        assert_eq!(restored.checked.rows, 1);
+        assert_eq!(check_file(&restored.kept.unwrap()).unwrap().rows, 2);
         assert_eq!(store.count().await.unwrap(), 1);
         _ = fs::remove_dir_all(&path);
     }
@@ -564,6 +658,69 @@ mod tests {
         conn.execute_batch("PRAGMA user_version = 9").unwrap();
         drop(conn);
         assert!(Store::open(&path).is_err());
+        _ = fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_database_waits_for_the_disk() {
+        let path = dir("sync");
+        data_dir_ready(&path).unwrap();
+        let conn = open_connection(&path.join(DB_FILE)).unwrap();
+        let sync: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((sync, journal.as_str()), (2, "wal"));
+        _ = fs::remove_dir_all(&path);
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_is_seen_logged_and_forgotten_when_there_is_room() {
+        let path = dir("full");
+        let store = Store::open(&path).unwrap();
+        store
+            .add("g".into(), "a".into(), 1, rules(), 100)
+            .await
+            .unwrap();
+        let pages: i64 = store
+            .run(|conn| conn.query_row("PRAGMA page_count", [], |row| row.get(0)))
+            .await
+            .unwrap();
+        store
+            .run(move |conn| conn.pragma_update(None, "max_page_count", pages))
+            .await
+            .unwrap();
+        assert_eq!(store.failing_since(), None);
+        let long = "x".repeat(3000);
+        let mut failed = false;
+        for number in 0..50 {
+            let added = store
+                .add(
+                    "g".into(),
+                    format!("{long}{number}"),
+                    number,
+                    Rules {
+                        per_minute: 600,
+                        ..Rules::default()
+                    },
+                    200 + number,
+                )
+                .await;
+            if matches!(added, Err(StoreError::Failed(_))) {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "the database ran out of room");
+        assert!(store.failing_since().is_some());
+        store
+            .run(|conn| conn.pragma_update(None, "max_page_count", 1_000_000))
+            .await
+            .unwrap();
+        store.ping().await.unwrap();
+        assert_eq!(store.failing_since(), None);
         _ = fs::remove_dir_all(&path);
     }
 }

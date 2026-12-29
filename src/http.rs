@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::{App, Held, client_address};
+use crate::log;
 use crate::names;
 use crate::rules::Refusal;
 use crate::socket;
@@ -27,6 +28,8 @@ const ADMIN_CSS: &str = include_str!("../web/admin.css");
 const ADMIN_JS: &str = include_str!("../web/admin.js");
 
 pub const OPENAPI: &str = include_str!("../docs/openapi.json");
+
+static ORIGIN_LOG: log::Throttle = log::Throttle::new();
 
 #[derive(Clone)]
 pub(crate) struct Peer {
@@ -221,7 +224,12 @@ async fn common(State(app): State<Arc<App>>, request: Request, next: Next) -> Re
 
 async fn ready(State(app): State<Arc<App>>) -> Response {
     match app.store.ping().await {
-        Ok(()) => "ready\n".into_response(),
+        Ok(()) if app.store.failing_since().is_none() => "ready\n".into_response(),
+        Ok(()) => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage",
+            "Storage is not available",
+        ),
         Err(error) => store_failure(&error),
     }
 }
@@ -248,6 +256,16 @@ async fn upgrade(
         app.stats
             .refused
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if ORIGIN_LOG.allow() {
+            let seen = headers
+                .get(header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("none");
+            log::event(
+                "a page was refused: its origin is not one given to --origin",
+                &[("origin", seen)],
+            );
+        }
         return problem(
             StatusCode::FORBIDDEN,
             "origin",
@@ -262,6 +280,26 @@ async fn upgrade(
         );
     };
     let address = client_address(&app, peer.ip, &headers);
+    let guard = if app.config.trusts(peer.ip) {
+        match app.limits.open(address, Instant::now()) {
+            Ok(guard) => Some(guard),
+            Err(denied) => {
+                app.stats
+                    .refused
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return retry(
+                    problem(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "rate",
+                        "Too many connections from here",
+                    ),
+                    denied.retry_after,
+                );
+            }
+        }
+    } else {
+        None
+    };
     let limit = app.config.max_message;
     ws.max_message_size(limit)
         .max_frame_size(limit)
@@ -269,7 +307,7 @@ async fn upgrade(
         .write_buffer_size(0)
         .max_write_buffer_size(limit * 2)
         .on_upgrade(move |socket| async move {
-            let _held = peer.held;
+            let _held = (peer.held, guard);
             socket::run(socket, app, address).await;
         })
 }
@@ -538,12 +576,17 @@ async fn admin_status(
         })
         .collect();
     let total = app.store.count().await.ok();
+    let players_here: u32 = metas.iter().map(|meta| meta.present.load(load)).sum();
     let body = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "uptime": app.started.elapsed().as_secs(),
         "games": app.config.games.keys().collect::<Vec<_>>(),
         "rooms": rooms,
         "rooms_open": metas.len(),
+        "rooms_shown": metas.len().min(500),
+        "players_here": players_here,
+        "sockets": app.stats.sockets.load(load),
+        "storage_failing_since": app.store.failing_since().map(rfc3339),
         "addresses": app.limits.known(),
         "scores_stored": total,
         "since_start": {

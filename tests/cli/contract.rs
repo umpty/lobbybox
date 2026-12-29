@@ -60,44 +60,79 @@ async fn every_documented_route_exists_and_answers_in_the_documented_shape() {
     server.stop().await;
 }
 
+fn codes_in(source: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for marker in ["problem(", "failure(", "Complain(", "refuse("] {
+        for (start, _) in source.match_indices(marker) {
+            if source[..start].ends_with("fn ") {
+                continue;
+            }
+            let window: String = source[start + marker.len()..].chars().take(200).collect();
+            let mut rest = window.as_str();
+            while let Some(open) = rest.find('"') {
+                let after = &rest[open + 1..];
+                let Some(close) = after.find('"') else { break };
+                let literal = &after[..close];
+                if !literal.is_empty()
+                    && literal
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                {
+                    found.insert(literal.to_string());
+                    break;
+                }
+                rest = &after[close + 1..];
+            }
+        }
+    }
+    let mut rest = source;
+    while let Some(open) = rest.find("(\"") {
+        let after = &rest[open + 2..];
+        if let Some(close) = after.find("\", \"") {
+            let literal = &after[..close];
+            if !literal.is_empty()
+                && literal
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            {
+                found.insert(literal.to_string());
+            }
+        }
+        rest = after;
+    }
+    found
+}
+
 #[test]
 fn the_errors_in_the_document_of_errors_are_the_ones_the_program_sends() {
     let text =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/errors.md")).unwrap();
-    let source = [
-        include_str!("../../src/http.rs"),
-        include_str!("../../src/socket.rs"),
-        include_str!("../../src/room.rs"),
-    ]
-    .concat();
-    for code in [
-        "origin",
-        "rate",
-        "key",
-        "score_low",
-        "score_high",
-        "score_rate",
-        "score_repeat",
-        "no_game",
-        "no_room",
-        "room_full",
-        "name_invalid",
-        "name_taken",
-        "link",
-        "too_big",
-        "bad_message",
-        "too_fast",
-        "busy",
-        "no_player",
-        "not_found",
-    ] {
+    let documented: BTreeSet<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|line| line.split('`').next())
+        .map(str::to_string)
+        .collect();
+    let mut sent = codes_in(
+        &[
+            include_str!("../../src/http.rs"),
+            include_str!("../../src/socket.rs"),
+            include_str!("../../src/room.rs"),
+        ]
+        .concat(),
+    );
+    sent.remove("closed");
+    for code in &sent {
         assert!(
-            text.contains(&format!("`{code}`")),
-            "{code} is not in docs/errors.md"
-        );
-        assert!(
-            source.contains(&format!("\"{code}\"")),
-            "{code} is no longer sent"
+            documented.contains(code),
+            "{code} is sent and not in docs/errors.md"
         );
     }
+    for code in &documented {
+        assert!(
+            sent.contains(code),
+            "{code} is in docs/errors.md and is no longer sent"
+        );
+    }
+    assert!(sent.len() >= 28, "the scan found {}", sent.len());
 }

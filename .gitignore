@@ -4,3 +4,6 @@
 dist/
 target/
 /image/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

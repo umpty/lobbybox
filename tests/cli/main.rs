@@ -4,5 +4,7 @@ mod common;
 mod contract;
 mod limits;
 mod persistence;
+mod restore;
 mod rooms;
+mod round2;
 mod scores;

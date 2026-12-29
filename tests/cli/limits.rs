@@ -28,7 +28,7 @@ async fn a_wrong_or_missing_origin_cannot_connect() {
 
 #[tokio::test]
 async fn a_socket_that_sends_too_fast_is_told_and_then_closed_while_others_go_on() {
-    let server = Server::with(|config| config.rate = 20).await;
+    let server = Server::with(|config| config.rate = 5).await;
     let (mut quiet, _, mut friend, _, _) = two_players(&server, "snake").await;
     let mut flooder = server.connect().await;
     flooder.join("snake", json!({})).await;
@@ -293,7 +293,7 @@ async fn a_proxy_header_is_only_trusted_when_the_owner_says_so() {
 
     let server = Server::with(|config| {
         config.joins_per_minute = 1;
-        config.behind_proxy = true;
+        config.trust_proxy = vec![lobbybox::Network::parse("127.0.0.1").unwrap()];
     })
     .await;
     let connect_from = |address: &'static str| {

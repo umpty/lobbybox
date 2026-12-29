@@ -35,7 +35,7 @@ h2 { margin: 0 0 var(--space-sm); font-size: var(--text-lg); font-weight: 500; }
 .panel { background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: var(--radius-card); padding: var(--space-md); display: grid; gap: var(--space-sm); min-width: 0; }
 form { display: flex; align-items: center; gap: var(--space-xs); flex-wrap: wrap; }
 label, .label { color: var(--color-muted); font-size: var(--text-sm); font-weight: 500; }
-input { min-height: 44px; width: 6rem; padding: 0 var(--space-sm); background: var(--color-paper-3); border: 1px solid var(--color-rule-2); border-radius: var(--radius-pill); font-family: var(--font-figure); }
+input { min-height: 44px; width: 6rem; padding: 0 var(--space-sm); background: var(--color-paper-3); border: 1px solid var(--color-muted); border-radius: var(--radius-pill); font-family: var(--font-figure); }
 button { min-height: 44px; padding: 0 var(--space-md); border-radius: var(--radius-pill); border: 1px solid transparent; font-weight: 500; cursor: pointer; transition: opacity 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out; }
 button.primary { background: var(--color-accent); color: var(--color-accent-ink); }
 button.primary:hover { opacity: 0.9; }

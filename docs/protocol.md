@@ -24,7 +24,7 @@ Unknown fields are refused.
 | `{"t":"host","id"}` | The host role moved. |
 | `{"t":"error","type","message"}` | A refusal, see [errors.md](errors.md). A socket is closed after a refusal of `join` or `back`, after too many mistakes and when it sends too much. |
 
-The server sends a ping every 20 seconds. A connection that has been silent for 50 seconds counts as lost.
+The server sends a ping every 5 seconds. A connection that has been silent for 15 seconds counts as lost. A socket that sends more than 30 messages or 32 KB a second has the surplus dropped, with an error `rate` once a second; one that sends ten times that is closed and its address is turned away for ten seconds.
 
 ## Order
 
