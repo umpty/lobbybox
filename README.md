@@ -95,7 +95,7 @@ lobbybox restore scores.db
 
 ### Behind Caddy
 
-A page with TLS can only use `wss`, so put a proxy in front. With Caddy:
+A page with TLS can only use `wss`, so put a proxy in front. This Caddyfile is enough:
 
 ```
 lobby.example {
