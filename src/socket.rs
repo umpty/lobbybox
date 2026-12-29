@@ -395,7 +395,7 @@ enum Verdict {
 fn judge(allow_links: bool, seated: &Seated, text: &str) -> Verdict {
     match protocol::parse(text) {
         Ok(Request::Leave) => Verdict::End(Ended::Left),
-        Ok(Request::Send { to, data }) => {
+        Ok(Request::Send { to, n, data }) => {
             let linked =
                 serde_json::from_str::<Value>(data.get()).map(|value| protocol::has_link(&value));
             match linked {
@@ -406,6 +406,7 @@ fn judge(allow_links: bool, seated: &Seated, text: &str) -> Verdict {
                         player: seated.player,
                         conn: seated.conn,
                         to,
+                        n,
                         data,
                     };
                     match seated.handle.commands.try_send(command) {
@@ -481,7 +482,7 @@ async fn talk(
                             (kind, message)
                         }
                     },
-                    Pass::Slowed => ("rate", "slow down: that message was dropped"),
+                    Pass::Slowed => ("slowed", "slow down: that message was dropped"),
                     Pass::Flood => {
                         if pace.strike(now) {
                             return banned(socket, app, address, now).await;
@@ -489,7 +490,9 @@ async fn talk(
                         ("rate", "slow down: that message was dropped")
                     }
                 };
-                if (kind != "rate" || pace.notice_due(now))
+                let told_always = kind == "slowed";
+                let kind = if kind == "slowed" { "rate" } else { kind };
+                if (kind != "rate" || told_always || pace.notice_due(now))
                     && !write(
                         socket,
                         wait,

@@ -14,6 +14,7 @@ struct Envelope {
     public: Option<bool>,
     secret: Option<String>,
     to: Option<Address>,
+    n: Option<u64>,
     #[serde(default, deserialize_with = "raw")]
     data: Option<Box<RawValue>>,
 }
@@ -63,6 +64,7 @@ pub(crate) enum Request {
     },
     Send {
         to: To,
+        n: Option<u64>,
         data: Box<RawValue>,
     },
     Leave,
@@ -78,11 +80,12 @@ pub(crate) fn parse(text: &str) -> Result<Request, &'static str> {
         public,
         secret,
         to,
+        n,
         data,
     } = envelope;
     match t.as_str() {
         "join" => {
-            if secret.is_some() || to.is_some() || data.is_some() {
+            if secret.is_some() || to.is_some() || data.is_some() || n.is_some() {
                 return Err("not a message");
             }
             Ok(Request::Join {
@@ -93,7 +96,7 @@ pub(crate) fn parse(text: &str) -> Result<Request, &'static str> {
             })
         }
         "back" => {
-            if name.is_some() || public.is_some() || to.is_some() || data.is_some() {
+            if name.is_some() || public.is_some() || to.is_some() || data.is_some() || n.is_some() {
                 return Err("not a message");
             }
             Ok(Request::Back {
@@ -120,6 +123,7 @@ pub(crate) fn parse(text: &str) -> Result<Request, &'static str> {
             };
             Ok(Request::Send {
                 to,
+                n,
                 data: data.ok_or("a send carries data")?,
             })
         }
@@ -131,6 +135,7 @@ pub(crate) fn parse(text: &str) -> Result<Request, &'static str> {
                 || secret.is_some()
                 || to.is_some()
                 || data.is_some()
+                || n.is_some()
             {
                 return Err("not a message");
             }
@@ -211,6 +216,12 @@ struct Delivery<'a> {
 }
 
 #[derive(Serialize)]
+struct Ack {
+    t: &'static str,
+    n: u64,
+}
+
+#[derive(Serialize)]
 struct Failure<'a> {
     t: &'static str,
     r#type: &'a str,
@@ -262,6 +273,10 @@ pub(crate) fn delivery(seq: u64, from: u32, to: &str, data: &RawValue) -> Arc<st
         to,
         data,
     })
+}
+
+pub(crate) fn ack(n: u64) -> Arc<str> {
+    text(&Ack { t: "ack", n })
 }
 
 pub(crate) fn failure(kind: &str, message: &str) -> Arc<str> {

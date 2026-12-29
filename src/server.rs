@@ -22,12 +22,15 @@ use crate::room::Settings;
 use crate::store::Store;
 use crate::util::unix_now;
 
+static REFUSED_HINT: log::Throttle = log::Throttle::new();
+
 pub struct Running {
     address: SocketAddr,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
     admin_key: String,
     admin_key_path: PathBuf,
+    _lock: std::fs::File,
 }
 
 impl Running {
@@ -55,6 +58,17 @@ impl Running {
 
 pub async fn start(config: Config) -> Result<Running, String> {
     config.validate()?;
+    crate::store::data_dir_ready(&config.data)?;
+    let lock = match crate::store::lock_data(&config.data) {
+        Ok(lock) => lock,
+        Err(crate::store::LockError::Busy) => {
+            return Err(format!(
+                "another lobbybox already uses {}",
+                config.data.display()
+            ));
+        }
+        Err(crate::store::LockError::Failed(why)) => return Err(why),
+    };
     let store = Store::open(&config.data)?;
     let (admin_key, admin_key_path) = load_admin_key(&config.data)?;
     let listener = TcpListener::bind(config.listen)
@@ -103,6 +117,7 @@ pub async fn start(config: Config) -> Result<Running, String> {
         task,
         admin_key,
         admin_key_path,
+        _lock: lock,
     })
 }
 
@@ -170,11 +185,15 @@ async fn accept_loop(
                         Ok(guard) => Some(guard),
                         Err(denied) => {
                             app.stats.refused.fetch_add(1, Ordering::Relaxed);
+                            if app.config.trust_proxy.is_empty() && REFUSED_HINT.allow() {
+                                log::event("a player was refused: when a proxy is in front, name it with --trust-proxy, or every player shares one set of limits", &[]);
+                            }
                             turn_away(&stream, denied.retry_after);
                             continue;
                         }
                     }
                 };
+                _ = stream.set_nodelay(true);
                 app.stats.connections.fetch_add(1, Ordering::Relaxed);
                 let held = Held::new(permit, guard);
                 let service = TowerToHyperService::new(

@@ -1,0 +1,44 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+const pages = process.env.LOBBYBOX_E2E_PAGES ?? "/tmp/lobbybox-e2e-pages";
+
+export function publish(name, html) {
+  mkdirSync(pages, { recursive: true });
+  writeFileSync(`${pages}/${name}`, html);
+}
+
+export const blank = "http://localhost:8000/generated/blank.html";
+
+export function publishBlank() {
+  publish("blank.html", `<!doctype html><html><body><script src="http://localhost:7878/lobby.js"></script></body></html>`);
+}
+
+export async function player(browser, game, code) {
+  publishBlank();
+  const context = await browser.newContext();
+  if (process.env.LOBBYBOX_E2E_LIB) {
+    await context.route("**/lobby.js", (route) => route.fulfill({ contentType: "text/javascript", body: readFileSync(process.env.LOBBYBOX_E2E_LIB, "utf8") }));
+  }
+  const page = await context.newPage();
+  await page.goto(blank);
+  await page.evaluate(
+    async ([game, code]) => {
+      window.room = await lobby.join(game, code ? { code } : {});
+      window.got = [];
+      window.events = [];
+      window.room.on("message", (from, data, meta) => window.got.push({ from, data, seq: meta.seq }));
+      for (const name of ["join", "away", "back", "host", "leave", "reconnecting", "reconnected", "problem"]) {
+        window.room.on(name, (...args) => window.events.push([name, ...args.map((a) => (a && typeof a === "object" ? (a.id ?? null) : a))]));
+      }
+    },
+    [game, code ?? null],
+  );
+  return page;
+}
+
+export async function pair(browser, game = "snake") {
+  const first = await player(browser, game);
+  const code = await first.evaluate(() => window.room.code);
+  const second = await player(browser, game, code);
+  return { first, second, code };
+}

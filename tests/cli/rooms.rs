@@ -119,8 +119,8 @@ async fn a_player_comes_back_with_the_secret_and_keeps_the_place() {
     assert_eq!(joined["you"], one["you"]);
     assert_eq!(joined["name"], one["name"]);
     assert_eq!(
-        joined["host"], two["you"],
-        "somebody who came back is not host again"
+        joined["host"], one["you"],
+        "the host who came back is host again"
     );
     assert_eq!(second.next_of("back").await["id"], one["you"]);
     again.send(json!({"t": "send", "data": 1})).await;

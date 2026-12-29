@@ -22,9 +22,6 @@
   }
   type EventName = keyof Events;
   type Listeners = { [K in EventName]: Array<(...args: Events[K]) => void> };
-  interface SendOptions {
-    every?: boolean;
-  }
   interface JoinOptions {
     name?: string;
     code?: string;
@@ -71,6 +68,10 @@
   }
 
   const SEND_EVERY = 50;
+  const MAX_WAITING = 500;
+  const STALL = 2500;
+  const REWIND_AFTER = 400;
+  const LEAVE_WAIT = 5000;
   const here = document.currentScript;
   const state = { server: here instanceof HTMLScriptElement && here.src ? new URL(here.src).origin : "" };
   let rememberedName: string | undefined;
@@ -167,6 +168,45 @@
     });
   }
 
+  interface Entry {
+    kind: "send" | "state";
+    to: Target;
+    text: string;
+    n: number | undefined;
+  }
+  type Target = "all" | "host" | number;
+
+  const keyFor = (game: string): string => `lobbybox:${state.server}:${game}`;
+
+  function remember(game: string, code: string, secret: string): void {
+    try {
+      sessionStorage.setItem(keyFor(game), JSON.stringify({ code, secret }));
+    } catch {
+      return;
+    }
+  }
+
+  function forget(game: string): void {
+    try {
+      sessionStorage.removeItem(keyFor(game));
+    } catch {
+      return;
+    }
+  }
+
+  function remembered(game: string): { code: string; secret: string } | undefined {
+    try {
+      const raw = sessionStorage.getItem(keyFor(game));
+      const value: unknown = raw === null ? undefined : JSON.parse(raw);
+      if (!isRecord(value)) return undefined;
+      const code = text(value["code"]);
+      const secret = text(value["secret"]);
+      return code === undefined || secret === undefined ? undefined : { code, secret };
+    } catch {
+      return undefined;
+    }
+  }
+
   class Room {
     code: string;
     you: number;
@@ -180,9 +220,14 @@
     private hold: number;
     private socket: WebSocket;
     private ended = false;
+    private leaving = false;
     private lastSent = 0;
+    private nextN = 1;
     private pacer: ReturnType<typeof setTimeout> | undefined;
-    private queue: Array<{ key: string | undefined; to: "all" | "host" | number; data: unknown }> = [];
+    private stall: ReturnType<typeof setTimeout> | undefined;
+    private rewinding: ReturnType<typeof setTimeout> | undefined;
+    private pending: Entry[] = [];
+    private inflight: Entry[] = [];
     private wake: (() => void) | undefined;
     private readonly listeners: Listeners = {
       message: [],
@@ -207,6 +252,7 @@
       this.secret = joined.secret;
       this.hold = joined.hold;
       this.socket = joined.socket;
+      remember(game, joined.code, joined.secret);
       this.attach(joined.socket);
       const nudge = (): void => this.wake?.();
       document.addEventListener("visibilitychange", () => {
@@ -217,6 +263,10 @@
 
     get isHost(): boolean {
       return this.host === this.you;
+    }
+
+    get waiting(): number {
+      return this.pending.length + this.inflight.length;
     }
 
     on<K extends EventName>(event: K, listener: (...args: Events[K]) => void): () => void {
@@ -230,48 +280,107 @@
       if (index >= 0) list.splice(index, 1);
     }
 
-    send(data: unknown, to: "all" | "host" | number = "all", options: SendOptions = {}): boolean {
-      if (!this.connected || this.socket.readyState !== WebSocket.OPEN) return false;
-      const key = options.every === true ? undefined : String(to);
-      const waiting = key === undefined ? undefined : this.queue.find((entry) => entry.key === key);
-      if (waiting) {
-        waiting.data = data;
-      } else {
-        if (this.queue.length >= 200) this.queue.shift();
-        this.queue.push({ key, to, data });
-      }
-      this.flush();
-      return true;
+    send(data: unknown, to: Target = "all"): boolean {
+      return this.enqueue("send", data, to);
+    }
+
+    state(data: unknown, to: Target = "all"): boolean {
+      return this.enqueue("state", data, to);
     }
 
     leave(): void {
+      if (this.ended || this.leaving) return;
+      this.leaving = true;
+      if (this.waiting === 0) {
+        this.finishLeave();
+        return;
+      }
+      setTimeout(() => this.finishLeave(), LEAVE_WAIT);
+    }
+
+    private enqueue(kind: "send" | "state", data: unknown, to: Target): boolean {
+      if (this.ended || this.leaving) return false;
+      let encoded: string | undefined;
+      try {
+        encoded = JSON.stringify(data);
+      } catch {
+        encoded = undefined;
+      }
+      if (encoded === undefined) {
+        this.emit("problem", "data", "the data cannot be sent as JSON");
+        return false;
+      }
+      if (kind === "state") {
+        this.pending = this.pending.filter((entry) => !(entry.kind === "state" && entry.to === to));
+      }
+      if (this.waiting >= MAX_WAITING) {
+        this.emit("problem", "queue", `more than ${MAX_WAITING} messages wait to be sent`);
+        return false;
+      }
+      this.pending.push({ kind, to, text: encoded, n: kind === "send" ? this.nextN++ : undefined });
+      this.pump();
+      return true;
+    }
+
+    private finishLeave(): void {
       if (this.ended) return;
       this.ended = true;
       this.connected = false;
-      this.queue = [];
-      if (this.pacer !== undefined) clearTimeout(this.pacer);
+      this.pending = [];
+      this.inflight = [];
+      for (const timer of [this.pacer, this.stall, this.rewinding]) if (timer !== undefined) clearTimeout(timer);
+      forget(this.game);
       if (this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ t: "leave" }));
       this.socket.close();
       this.emit("close", "left");
     }
 
-    private flush(): void {
-      if (this.pacer !== undefined) return;
+    private pump(): void {
+      if (this.pacer !== undefined || this.ended) return;
+      if (!this.connected || this.socket.readyState !== WebSocket.OPEN) return;
       const wait = this.lastSent + SEND_EVERY - Date.now();
       if (wait > 0) {
         this.pacer = setTimeout(() => {
           this.pacer = undefined;
-          this.flush();
+          this.pump();
         }, wait);
         return;
       }
-      const entry = this.queue.shift();
+      const entry = this.pending.shift();
       if (entry === undefined) return;
-      if (this.connected && this.socket.readyState === WebSocket.OPEN) {
-        this.socket.send(JSON.stringify({ t: "send", to: entry.to, data: entry.data }));
-        this.lastSent = Date.now();
+      const number = entry.n === undefined ? "" : `"n":${entry.n},`;
+      this.socket.send(`{"t":"send","to":${JSON.stringify(entry.to)},${number}"data":${entry.text}}`);
+      this.lastSent = Date.now();
+      if (entry.kind === "send") {
+        this.inflight.push(entry);
+        this.watch();
       }
-      if (this.queue.length > 0) this.flush();
+      this.pump();
+    }
+
+    private watch(): void {
+      if (this.stall !== undefined) clearTimeout(this.stall);
+      this.stall = setTimeout(() => {
+        this.stall = undefined;
+        if (this.inflight.length > 0) this.rewind();
+      }, STALL);
+    }
+
+    private rewind(): void {
+      this.pending = [...this.inflight, ...this.pending];
+      this.inflight = [];
+      this.pump();
+    }
+
+    private acknowledge(n: number): void {
+      this.inflight = this.inflight.filter((entry) => entry.n === undefined || entry.n > n);
+      if (this.inflight.length === 0 && this.stall !== undefined) {
+        clearTimeout(this.stall);
+        this.stall = undefined;
+      } else if (this.inflight.length > 0) {
+        this.watch();
+      }
+      if (this.leaving && this.waiting === 0) this.finishLeave();
     }
 
     private emit<K extends EventName>(event: K, ...args: Events[K]): void {
@@ -310,6 +419,11 @@
             this.lastSeq = seq;
             this.emit("message", from, message["data"], { seq, to: text(message["to"]) ?? "all" });
           }
+          break;
+        }
+        case "ack": {
+          const n = whole(message["n"]);
+          if (n !== undefined) this.acknowledge(n);
           break;
         }
         case "join": {
@@ -351,9 +465,17 @@
             this.emit("host", id);
           }
           break;
-        case "error":
-          this.emit("problem", text(message["type"]) ?? "error", text(message["message"]) ?? "");
+        case "error": {
+          const type = text(message["type"]) ?? "error";
+          this.emit("problem", type, text(message["message"]) ?? "");
+          if ((type === "busy" || type === "rate" || type === "again") && this.rewinding === undefined) {
+            this.rewinding = setTimeout(() => {
+              this.rewinding = undefined;
+              if (this.inflight.length > 0) this.rewind();
+            }, REWIND_AFTER);
+          }
           break;
+        }
         default:
           break;
       }
@@ -373,7 +495,6 @@
 
     private async reconnect(): Promise<void> {
       this.connected = false;
-      this.queue = [];
       this.emit("reconnecting");
       const deadline = Date.now() + this.hold * 1000;
       let wait = 250;
@@ -391,6 +512,7 @@
           this.connected = true;
           this.attach(joined.socket);
           this.emit("reconnected");
+          this.rewind();
           return;
         } catch (error) {
           if (error instanceof LobbyError && error.type === "no_room") break;
@@ -400,12 +522,20 @@
       }
       if (!this.ended) {
         this.ended = true;
+        this.pending = [];
+        this.inflight = [];
+        forget(this.game);
         this.emit("close", "gone");
       }
     }
   }
 
   async function join(game: string, options: JoinOptions = {}): Promise<Room> {
+    const earlier = remembered(game);
+    if (earlier !== undefined && options.code !== undefined && earlier.code.toUpperCase() === options.code.toUpperCase()) {
+      const back = await resume(game);
+      if (back !== null) return back;
+    }
     const first: Record<string, unknown> = { t: "join", game };
     if (options.name !== undefined) first["name"] = options.name;
     if (options.code !== undefined) first["code"] = options.code;
@@ -413,6 +543,22 @@
     const joined = await open(first);
     rememberedName = joined.name;
     return new Room(game, joined);
+  }
+
+  async function resume(game: string): Promise<Room | null> {
+    const earlier = remembered(game);
+    if (earlier === undefined) return null;
+    try {
+      const joined = await open({ t: "back", game, code: earlier.code, secret: earlier.secret });
+      rememberedName = joined.name;
+      return new Room(game, joined);
+    } catch (error) {
+      if (error instanceof LobbyError && (error.type === "no_room" || error.type === "no_game")) {
+        forget(game);
+        return null;
+      }
+      throw error;
+    }
   }
 
   function query(parameters: Record<string, string | number | undefined>): string {
@@ -481,6 +627,7 @@
       state.server = address === "" ? "" : new URL(address).origin;
     },
     join,
+    resume,
     rooms,
     score,
     top,

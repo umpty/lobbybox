@@ -32,7 +32,8 @@ It listens on `127.0.0.1:7878`. Another device on the network needs `--listen 0.
   const room = await lobby.join("snake");
   console.log(room.code);
   room.on("message", (from, data) => console.log(from, data));
-  room.send({ x: 4, y: 7 });
+  room.send({ shot: "left" });
+  room.state({ x: 4, y: 7 });
   await lobby.score("snake", 1840);
   const { scores } = await lobby.top("snake", { days: 7 });
   console.log(scores);
@@ -43,14 +44,18 @@ This block is run as it stands by the browser tests. `lobby.top` answers `{ scor
 
 Another player joins with `lobby.join("snake", { code: "KXTR" })`. `lobby.join("snake", { public: true })` makes a room that `lobby.rooms("snake")` lists. `client/lobby.d.ts` has the types and `example/` a complete game of ten seconds: `python3 -m http.server 8000 --directory example` next to `lobbybox serve --game taprace --origin http://localhost:8000 --rules example/rules.toml`.
 
-**Speed.** A game may call `room.send` on every frame. The library sends at most 20 messages a second and keeps only the newest one for each receiver, so a position that is sent 60 times a second arrives 20 times a second and the last one is never lost. A game that needs every message, such as a move in a board game, calls `room.send(data, "all", { every: true })`: those wait in line, up to 200. The server slows down a socket that sends more than 30 messages or 32 KB a second by dropping the surplus and saying so, and only turns an address away for ten seconds when a socket sends ten times that.
+**Two kinds of messages.** `room.send(data)` is for what must arrive: a move, a shot, a line of chat. Every one arrives, once, in the order they were sent, also when the connection breaks for a moment and comes back. The library numbers them, the server confirms them and the library sends again what was not confirmed. They go out at most 20 a second; more wait in line, and the line holds 500. When it is full `send` answers `false` and the room emits `problem` with the type `queue`: nothing is thrown away without the game being told. `room.waiting` is the number that wait. `room.state(data)` is for where am I now, such as a position every frame: only the newest counts, and an older one that did not go out yet is skipped. A state that is sent after a move arrives after it. Both take a receiver as second argument.
+
+The server slows a socket that sends more than 30 messages or 32 KB a second by dropping the surplus and telling the sender each time (`rate`); the library sends again what was dropped. It turns an address away for ten seconds only when a socket sends ten times that.
+
+**Reload.** The library keeps the code and the secret of the place in the session storage of the tab. `lobby.resume("snake")` takes the place back and answers the room, or `null` when there is nothing to take back: call it when the page starts. A player who reloads is the same player, also as host (the host role that moved on during the absence comes back), and the others stay in the same room. `lobby.join("snake", { code })` with the code of the place that the tab holds does the same. A tab that is closed forgets it. The secret is in session storage, which the handbook of this project does not allow for session tokens, because a script of the page can read it; here it is the key of one place in one game room and lives as long as the tab.
 
 What a room does:
 
 - A room has a code of four letters. Whoever made it is host.
 - A player who loses the connection keeps the place for 60 seconds and comes back by itself with the secret of the first join. The name is never enough. The server notices a connection that went silent after 15 seconds (it pings every 5): until then the others see no change. Then they see the player away and, when it was the host, the role passes to the next player who is present.
-- Messages sent while a player was away are not replayed. The library emits `reconnected` and `room.lastSeq` holds the number of the last message that came: a game sends the whole state again when it sees `reconnected`, `back` or `join`.
-- A player who reloads the page is a new player and the old place is held for 60 seconds, so the room may show the player twice, and a full room may refuse until the ghost is gone. A host whose tab is hidden keeps the role as long as the connection answers: it is not given away because of a hidden tab.
+- What a player sent while the connection was down is sent when it is back. What the others sent in that time is not replayed: the library emits `reconnected` and `room.lastSeq` holds the number of the last message that came, so a game sends its state again when it sees `reconnected`, `back` or `join`.
+- A host whose tab is hidden keeps the role as long as the connection answers: it is not given away because of a hidden tab.
 - A message goes to `all` (the sender too, with a number that is the same for everybody), to the `host` or to one player. Within a room the order is the same for everybody. Nothing of a room is written to disk, and a room that is empty is gone.
 
 The rules of a game are a file, one table per game:
@@ -136,7 +141,7 @@ No address is written to disk or to the log. A score has a game, a name, a value
 
 ### What it measured
 
-Tested here: a room of two players lost nothing and answered in under 1 ms at the median with nobody else on the server. With 1000 sockets that send as fast as they can and never read, 100 more that send garbage and 100 that join and vanish, all from their own addresses, on one processor of a container, the players of 20 other rooms saw a median of 0.5 to 1.7 ms, a 99th percentile of 27 to 44 ms and a slowest message of 56 to 74 ms (three runs, on a busy Mac, see [docs/brief.md](docs/brief.md)). Memory stayed under 70 MB. These numbers were taken before the limits were changed to slow a socket down instead of closing it, and in a container of three processors. A reviewer with one processor for each of server, attackers and prober found a median of 0.5 to 1.3 ms, a 99th percentile of 14 to 29 ms and a slowest message of 42 to 84 ms. What was not measured: real phones, a real network and other people's games.
+Tested here: a room of two players lost nothing and answered in under 1 ms at the median with nobody else on the server. With 1000 sockets that send as fast as they can and never read, 100 more that send garbage and 100 that join and vanish, all from their own addresses, on one processor of a container, the players of 20 other rooms saw a median of 0.5 to 1.7 ms, a 99th percentile of 27 to 44 ms and a slowest message of 56 to 74 ms (three runs, on a busy Mac, see [docs/brief.md](docs/brief.md)). Memory stayed under 70 MB. These numbers were taken in a container of three processors. A reviewer with one processor for each of server, attackers and prober, after the limits were changed to slow a socket down, found with the same flood a median of 0.2 to 0.4 ms, a 99th percentile of 5 to 40 ms and a slowest message of 11 to 51 ms, and with nobody else on the server a 99th percentile of about 40 ms, which is the busy Mac and not the server. Over a line with 80 ms there and back a message took 125 ms before the server stopped holding back small packets and 82 ms after (the reviewer's measurement). What was not measured: real phones, a real network and other people's games.
 
 ## Development
 
