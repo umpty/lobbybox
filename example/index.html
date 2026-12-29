@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A ten second tap race for two players">
+<title>tap race</title>
+<link rel="stylesheet" href="game.css">
+<script src="http://localhost:7878/lobby.js"></script>
+<script src="game.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>tap race</h1>
+  <section id="start" class="panel">
+    <button type="button" id="create" class="primary">Create room</button>
+    <form id="join-form">
+      <label for="code">Code</label>
+      <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      <button type="submit" class="outline">Join</button>
+    </form>
+    <p id="problem" class="problem" role="alert" hidden></p>
+  </section>
+  <section id="room" class="panel" hidden>
+    <p class="code"><span class="label">Room</span> <strong id="room-code"></strong></p>
+    <ul id="players" class="players"></ul>
+    <button type="button" id="begin" class="outline" hidden>Start</button>
+    <button type="button" id="tap" class="primary tap" disabled>Tap</button>
+    <p id="clock" class="clock" role="status"></p>
+  </section>
+  <section class="panel">
+    <h2>Best this week</h2>
+    <ol id="top" class="top"></ol>
+  </section>
+</main>
+</body>
+</html>

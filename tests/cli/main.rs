@@ -1,9 +1,8 @@
-use std::process::Command;
-
-#[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_lobbybox");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
-}
+mod admin;
+mod cli;
+mod common;
+mod contract;
+mod limits;
+mod persistence;
+mod rooms;
+mod scores;

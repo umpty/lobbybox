@@ -2,42 +2,41 @@
 
 ## Context
 
-What the program talks to: users, files, services, devices.
+Browsers of players connect to one program over HTTP and WebSocket, usually through a proxy that does TLS. The program keeps rooms in memory and scores in a SQLite file in its data directory. The owner reaches it with a page and with `lobbybox backup` and `restore`.
 
 ## Components
 
 | Component | Responsible for | May depend on |
 |---|---|---|
-| | | |
+| `server`, `http` | accepting connections, the router, headers, answers | everything below |
+| `socket` | one task per WebSocket: first message, pace, closing | `room`, `hub`, `limits`, `protocol` |
+| `room` | one task per room: players, host, order, holding places | `names`, `protocol`, `limits` (bucket) |
+| `hub` | the table of rooms by code | `room`, `codes` |
+| `limits` | per address counters, buckets, turning away | nothing |
+| `store` | the one owner of every query, in its own thread | `rules` |
+| `protocol`, `names`, `codes`, `rules`, `config` | pure rules | nothing |
+| `cli` | commands, backup and restore | `server`, `store` |
 
 ## Concurrency
 
-The one model the program uses: which threads or tasks exist, what each owns, how they communicate.
+Tokio with threads for the sockets. Each room is one task that owns its players and receives commands through a bounded queue. Each socket has one task and one outbox of limited size; the room puts text in the outbox with `try_send` and treats a full outbox as a lost player. The database is used by one thread with a queue of 512 jobs: a full queue answers 503 with `Retry-After`. The table of rooms and the table of addresses are behind one mutex each and are held for the length of a map lookup.
 
 ## Data
 
-What is stored, where, in which format, and how the format is versioned.
+Scores: game, name, value, time (seconds since 1970), in one table of SQLite with `user_version` 1, journal in WAL mode and `synchronous=FULL`. A newer version is refused. `lobbybox.db.before-restore` is what a restore replaced. `admin.key` is the key of the owner. Nothing else is stored.
 
 ## Flows
 
-The paths that matter most, step by step.
+Join: socket task reads the first message (limited), takes a place at the bucket of the address, finds or makes a room (a slot per address), sends `join` to the room and waits for its answer; the room sends `joined` to the new outbox before it tells the others. Coming back: the room finds the player by the secret, swaps the outbox (the old one is dropped, which closes the old socket) and tells the others. Losing a connection: the socket task tells the room, the room marks the player away, passes on the host role at once, and removes the player when the hold time ends. A room with nobody is removed from the table.
 
 ## Threats
 
-| Asset | Entry point | Trust boundary | Threat | Defence |
-|---|---|---|---|---|
-| | | | | |
-
-Out of scope:
+See the entry points in [brief.md](brief.md). The assets are the availability of the rooms of other games, the scores, the key of the owner and the places of players.
 
 ## Constraints
 
-Supported platforms and the reference machine that budgets are measured on.
-
-| Budget | Target | Measured by |
-|---|---|---|
-| | | |
+Linux and macOS. Budgets in [brief.md](brief.md), measured in a container of one processor.
 
 ## Design tokens
 
-For a project with a screen: the file that defines them.
+`web/admin.css` and `example/game.css` hold the tokens of the Console theme, in a dark and a light colourway that follow the system.

@@ -1,0 +1,12 @@
+{
+  "name": "lobbybox-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Browser tests of lobbybox",
+  "type": "module",
+  "devDependencies": {
+    "@axe-core/playwright": "4.11.0",
+    "@playwright/test": "1.65.2"
+  }
+}
