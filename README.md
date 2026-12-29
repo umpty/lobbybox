@@ -136,7 +136,7 @@ No address is written to disk or to the log. A score has a game, a name, a value
 
 ### What it measured
 
-Tested here: a room of two players lost nothing and answered in under 1 ms at the median with nobody else on the server. With 1000 sockets that send as fast as they can and never read, 100 more that send garbage and 100 that join and vanish, all from their own addresses, on one processor of a container, the players of 20 other rooms saw a median of 0.5 to 1.7 ms, a 99th percentile of 27 to 44 ms and a slowest message of 56 to 74 ms (three runs, on a busy Mac, see [docs/brief.md](docs/brief.md)). Memory stayed under 70 MB. What was not measured: real phones, a real network and other people's games.
+Tested here: a room of two players lost nothing and answered in under 1 ms at the median with nobody else on the server. With 1000 sockets that send as fast as they can and never read, 100 more that send garbage and 100 that join and vanish, all from their own addresses, on one processor of a container, the players of 20 other rooms saw a median of 0.5 to 1.7 ms, a 99th percentile of 27 to 44 ms and a slowest message of 56 to 74 ms (three runs, on a busy Mac, see [docs/brief.md](docs/brief.md)). Memory stayed under 70 MB. These numbers were taken before the limits were changed to slow a socket down instead of closing it, and in a container of three processors. A reviewer with one processor for each of server, attackers and prober found a median of 0.5 to 1.3 ms, a 99th percentile of 14 to 29 ms and a slowest message of 42 to 84 ms. What was not measured: real phones, a real network and other people's games.
 
 ## Development
 
