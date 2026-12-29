@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { blank, pair, player, publishBlank } from "./helpers.mjs";
+import { blank, closeAll, listen, pair, player, publishBlank, resume } from "./helpers.mjs";
+
+test.afterEach(closeAll);
 
 const received = (page, key) => page.evaluate((key) => window.got.map((entry) => entry.data).filter((data) => key in data).map((data) => data[key]), key);
 
@@ -182,4 +184,86 @@ test("a place whose room is gone is forgotten", async ({ browser }) => {
   await first.evaluate(() => window.room.leave());
   await first.reload();
   expect(await first.evaluate(() => lobby.resume("snake"))).toBeNull();
+});
+
+const numbers = (page) => page.evaluate(() => window.got.map((entry) => entry.data.n));
+
+test("after a reload the messages go on: what was sent before and after all arrives, once", async ({ browser }) => {
+  const { first, second } = await pair(browser, "duo");
+  await second.evaluate(() => {
+    for (let n = 0; n < 10; n += 1) window.room.send({ n });
+  });
+  await expect.poll(() => first.evaluate(() => window.got.length), { timeout: 15000 }).toBe(10);
+  await second.reload();
+  await resume(second, "duo");
+  const answers = await second.evaluate(() => Array.from({ length: 15 }, (_, n) => window.room.send({ n: n + 10 })));
+  expect(answers.every(Boolean)).toBe(true);
+  await expect.poll(() => first.evaluate(() => window.got.length), { timeout: 15000 }).toBe(25);
+  expect(await numbers(first)).toEqual([...Array(25).keys()]);
+  await expect.poll(() => second.evaluate(() => window.room.waiting), { timeout: 10000 }).toBe(0);
+});
+
+test("what still waits in the line at a reload is sent afterwards", async ({ browser }) => {
+  const { first, second } = await pair(browser, "duo");
+  await first.evaluate(() => {
+    for (let n = 0; n < 40; n += 1) window.room.send({ n });
+  });
+  await first.reload();
+  await resume(first, "duo");
+  await first.evaluate(() => {
+    for (let n = 40; n < 46; n += 1) window.room.send({ n });
+  });
+  await expect.poll(() => second.evaluate(() => window.got.length), { timeout: 30000 }).toBe(46);
+  await second.waitForTimeout(1000);
+  expect(await numbers(second)).toEqual([...Array(46).keys()]);
+});
+
+test("a refused message is reported with its reason and the ones after it go on", async ({ browser }) => {
+  const { first, second } = await pair(browser);
+  await first.evaluate(() => {
+    window.room.send({ chat: "see www.example.org" });
+    for (let n = 0; n < 4; n += 1) window.room.send({ n });
+  });
+  await expect.poll(() => second.evaluate(() => window.got.length), { timeout: 15000 }).toBe(4);
+  expect(await numbers(second)).toEqual([0, 1, 2, 3]);
+  const told = await first.evaluate(() => window.events.filter((event) => event[0] === "refused"));
+  expect(told).toEqual([["refused", { chat: "see www.example.org" }, "link", "links are not passed on"]]);
+  await first.waitForTimeout(3000);
+  const events = await first.evaluate(() => window.events.map((event) => event[0]));
+  expect(events.filter((name) => name === "reconnecting")).toEqual([]);
+  expect(await first.evaluate(() => window.room.waiting)).toBe(0);
+});
+
+test("a message that is too long is refused by send and the next one goes on", async ({ browser }) => {
+  const { first, second } = await pair(browser);
+  const answers = await first.evaluate(() => [window.room.send({ big: "x".repeat(17000) }), window.room.send({ n: 1 })]);
+  expect(answers).toEqual([false, true]);
+  await expect.poll(() => second.evaluate(() => window.got.length), { timeout: 10000 }).toBe(1);
+  expect(await first.evaluate(() => window.events.filter((event) => event[0] === "problem").map((event) => event[1]))).toEqual(["too_big"]);
+  expect(await first.evaluate(() => window.events.some((event) => event[0] === "reconnecting"))).toBe(false);
+});
+
+test("a receiver that does not exist does not hold up the line", async ({ browser }) => {
+  const { first, second } = await pair(browser);
+  const answers = await first.evaluate(() => [window.room.send({ a: 1 }, "bob"), window.room.send({ a: 2 }, -1), window.room.send({ a: 3 }, 77), window.room.send({ n: 4 })]);
+  expect(answers).toEqual([false, false, true, true]);
+  await expect.poll(() => second.evaluate(() => window.got.length), { timeout: 10000 }).toBe(1);
+  await expect.poll(() => first.evaluate(() => window.events.filter((event) => event[0] === "refused").map((event) => event[2]).join()), { timeout: 10000 }).toBe("no_player");
+});
+
+test("a copied tab takes the place and the older one is told and stays quiet", async ({ browser }) => {
+  const { first, second } = await pair(browser, "duo");
+  const opened = second.waitForEvent("popup");
+  await second.evaluate(() => {
+    window.open(location.href);
+  });
+  const copy = await opened;
+  await copy.waitForLoadState();
+  await resume(copy, "duo");
+  await expect.poll(() => second.evaluate(() => window.events.filter((event) => event[0] === "close").map((event) => event[1]).join()), { timeout: 10000 }).toBe("elsewhere");
+  await first.waitForTimeout(4000);
+  expect(await first.evaluate(() => window.events.filter((event) => event[0] === "back").length)).toBeLessThanOrEqual(1);
+  expect(await second.evaluate(() => [window.room.connected, window.room.send({ late: 1 })])).toEqual([false, false]);
+  expect(await copy.evaluate(() => [window.room.connected, window.room.send({ n: 1 })])).toEqual([true, true]);
+  await expect.poll(() => first.evaluate(() => window.got.length), { timeout: 10000 }).toBe(1);
 });

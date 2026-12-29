@@ -100,6 +100,12 @@ struct Serve {
     /// Seconds a player keeps a place after the connection is lost
     #[arg(long, default_value_t = 60)]
     hold: u64,
+    /// Seconds a room with nobody present is kept with its code and places
+    #[arg(long, default_value_t = 1800)]
+    sleep: u64,
+    /// Rooms that may sleep at the same time, the oldest go first
+    #[arg(long, default_value_t = 200)]
+    max_sleeping: usize,
     /// Largest message in bytes
     #[arg(long, default_value_t = 16_384)]
     max_message: usize,
@@ -190,6 +196,8 @@ fn config_from(serve: Serve) -> Result<Config, String> {
         .map(|text| Network::parse(text))
         .collect::<Result<Vec<_>, _>>()?;
     config.hold = Duration::from_secs(serve.hold);
+    config.sleep = Duration::from_secs(serve.sleep);
+    config.max_sleeping = serve.max_sleeping;
     config.max_message = serve.max_message;
     config.rate = serve.rate;
     config.bytes_per_second = serve.bytes_per_second;

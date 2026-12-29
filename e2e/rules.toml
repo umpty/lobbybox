@@ -1,0 +1,8 @@
+[taprace]
+min = 0
+max = 100
+per_minute = 6
+
+[duo]
+max_players = 2
+max = 100

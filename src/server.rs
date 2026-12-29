@@ -87,11 +87,14 @@ pub async fn start(config: Config) -> Result<Running, String> {
     let hub = Hub::new(
         Settings {
             hold: config.hold,
+            sleep: config.sleep,
+            max_message: config.max_message,
             free_names: config.free_names,
             room_rate: f64::from(config.room_rate),
             inbox: config.room_inbox,
         },
         config.max_rooms,
+        config.max_sleeping,
     );
     let keep: Vec<(String, u32)> = config
         .games
@@ -193,7 +196,9 @@ async fn accept_loop(
                         }
                     }
                 };
-                _ = stream.set_nodelay(true);
+                if stream.set_nodelay(true).is_ok() && stream.nodelay().unwrap_or(false) {
+                    app.stats.tuned.fetch_add(1, Ordering::Relaxed);
+                }
                 app.stats.connections.fetch_add(1, Ordering::Relaxed);
                 let held = Held::new(permit, guard);
                 let service = TowerToHyperService::new(

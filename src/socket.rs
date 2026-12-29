@@ -89,10 +89,16 @@ async fn room_for_join(
             .games
             .get(game)
             .map_or(8, |rules| rules.max_players);
-        let slot = app.limits.room(address, Instant::now());
-        let created = slot
-            .map_err(|_| ())
-            .and_then(|slot| app.hub.create(game, public, max, slot).map_err(|_| ()));
+        let owner = crate::limits::key(address);
+        let slot = app.limits.room(address, Instant::now()).or_else(|_| {
+            app.hub.make_way(owner);
+            app.limits.room(address, Instant::now())
+        });
+        let created = slot.map_err(|_| ()).and_then(|slot| {
+            app.hub
+                .create(game, public, max, owner, slot)
+                .map_err(|_| ())
+        });
         return if let Ok(created) = created {
             app.stats.rooms_created.fetch_add(1, Ordering::Relaxed);
             Some(created)
@@ -388,8 +394,16 @@ impl Pace {
 
 enum Verdict {
     Fine,
+    Refused(u64, &'static str, &'static str),
     Complain(&'static str, &'static str),
     End(Ended),
+}
+
+fn refusal(n: Option<u64>, kind: &'static str, message: &'static str) -> Verdict {
+    match n {
+        Some(n) => Verdict::Refused(n, kind, message),
+        None => Verdict::Complain(kind, message),
+    }
 }
 
 fn judge(allow_links: bool, seated: &Seated, text: &str) -> Verdict {
@@ -399,8 +413,8 @@ fn judge(allow_links: bool, seated: &Seated, text: &str) -> Verdict {
             let linked =
                 serde_json::from_str::<Value>(data.get()).map(|value| protocol::has_link(&value));
             match linked {
-                Err(_) => Verdict::Complain("bad_message", "the data is not valid"),
-                Ok(true) if !allow_links => Verdict::Complain("link", "links are not passed on"),
+                Err(_) => refusal(n, "bad_message", "the data is not valid"),
+                Ok(true) if !allow_links => refusal(n, "link", "links are not passed on"),
                 Ok(_) => {
                     let command = Cmd::Send {
                         player: seated.player,
@@ -476,10 +490,28 @@ async fn talk(
                         Verdict::Fine => continue,
                         Verdict::End(ended) => return ended,
                         Verdict::Complain(kind, message) => {
-                            if pace.strike(now) {
+                            if kind == "bad_message" && pace.strike(now) {
                                 return banned(socket, app, address, now).await;
                             }
                             (kind, message)
+                        }
+                        Verdict::Refused(n, kind, message) => {
+                            let command = Cmd::Refuse {
+                                player: seated.player,
+                                conn: seated.conn,
+                                n,
+                                kind,
+                                message,
+                            };
+                            match seated.handle.commands.try_send(command) {
+                                Ok(()) => continue,
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    ("busy", "the room is busy")
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    return Ended::Dropped;
+                                }
+                            }
                         }
                     },
                     Pass::Slowed => ("slowed", "slow down: that message was dropped"),
@@ -531,6 +563,7 @@ mod tests {
             players: AtomicU32::new(0),
             present: AtomicU32::new(0),
             messages: AtomicU64::new(0),
+            sleeping_since: std::sync::atomic::AtomicI64::new(0),
             created: Clock::now(),
         });
         let (_outbox_tx, outbox) = mpsc::channel(1);

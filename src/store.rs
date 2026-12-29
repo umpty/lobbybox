@@ -443,6 +443,14 @@ pub(crate) fn backup_to(data: &Path, target: &Path) -> Result<Checked, String> {
     result
 }
 
+fn is_newer(why: &str) -> bool {
+    why.split("(version ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|number| number.trim().parse::<i64>().ok())
+        .is_some_and(|version| version > SCHEMA_VERSION)
+}
+
 pub(crate) fn same_content(after: &Checked, wanted: &Checked) -> Result<(), String> {
     if after == wanted {
         Ok(())
@@ -493,7 +501,7 @@ pub(crate) fn restore_from(source: &Path, data: &Path) -> Result<Restored, Strin
     if destination.exists() {
         let present = check_file(&destination);
         if let Err(why) = &present
-            && why.contains("not a lobbybox database (version")
+            && is_newer(why)
         {
             return Err(format!(
                 "the database that is there is of a newer version of lobbybox and is left alone: {why}"

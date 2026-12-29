@@ -88,7 +88,7 @@
     room.on("close", (reason) => {
       $("room").hidden = true;
       $("start").hidden = false;
-      problem(reason === "gone" ? "The room is gone" : "");
+      problem(reason === "gone" ? "The room is gone" : reason === "elsewhere" ? "Opened in another tab" : "");
     });
     drawPlayers();
   }

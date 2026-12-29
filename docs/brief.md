@@ -40,7 +40,7 @@ Rust: many rooms change at the same time and one static binary has to be enough 
 ## Scope
 
 - `lobbybox serve`, `backup`, `restore`, `health`, `completions`, `man`.
-- Rooms with a code of four letters, public rooms, host, coming back within a hold time, messages to all, the host or one player, in one order per room.
+- Rooms with a code of four letters, public rooms, host, coming back within a hold time, a room that waits for its people, messages that arrive (`send`) and positions where only the newest counts (`state`), to all, the host or one player, in one order per room.
 - Scores per game and period, rules per game, a page for the owner, a container image, the library and one example game.
 
 ## Non goals
@@ -57,14 +57,14 @@ A new version replaces the program. The database has a version number and a prog
 
 ## Budgets
 
-Measured on 2026-12-29 in a container of three processors with the server pinned to one core, the attackers to another and the prober to a third, on a Mac that was busy with other work. Not a quiet machine, and not repeated after the limits of the second round (soft and hard rates, a ban of ten seconds). A reviewer measured the same with one processor for each of server, attackers and prober: median 0.5 to 1.3 ms, 99th percentile 14 to 29 ms, slowest 42 to 84 ms.
+Measured on 2026-12-29 with the server, the flooding clients and the measuring clients on one processor each, on a Mac that was busy with other work. Not a quiet machine.
 
 | Budget | Target | Measured by |
 |---|---|---|
-| Delay of a message in a room while 1000 sockets send and never read, 100 send garbage and 100 vanish, each from its own address | 99th percentile under 50 ms | `examples/load.rs`: three runs, 27, 36 and 44 ms; the slowest message 56, 68 and 74 ms, so the slowest is not under 50 ms |
-| The same with nobody else on the server | median under 1 ms | builder: 0.3 to 0.6 ms, 99th percentile 3 to 10 ms. Reviewer (one processor each for server and prober, busy Mac): median 0.31 and 0.37 ms, 99th percentile 36 and 41 ms, slowest 38 and 41 ms. The 99th percentile of this setup is about 40 ms with or without an attack, so it measures the Mac and the pings, not the server |
-| Delay of a message over a line with 80 ms there and back (reviewer, two players sending, one listening) | not more than the line plus a few ms | before `TCP_NODELAY`: median 125 ms, 90th percentile 158 ms; with it: 82 and 83 ms. Set on every accepted connection; not measured again here |
-| Memory with those 1200 sockets | under 100 MB | 19 to 67 MB resident |
+| A message to the room and back with nobody else on the server | median under 1 ms, 99th percentile under 50 ms | `examples/load.rs`, five runs: median 0.11 to 0.74 ms, 99th percentile 0.3 to 5.3 ms, slowest 0.3 to 7.6 ms |
+| The same while 1000 sockets send and never read, 100 send garbage and 100 vanish, each from its own address | 99th percentile under 50 ms | five runs: median 0.22 to 0.36 ms, 99th percentile 1.7 to 3.3 ms, slowest 3.0 to 5.9 ms |
+| Memory with those 1200 sockets | under 100 MB | 20 to 43 MB resident at the highest |
+| Delay of a message over a line with 80 ms there and back | not more than the line plus a few ms | 82 ms at the median, 125 ms without `TCP_NODELAY`, measured on the third version |
 | A score that was answered is not lost on `kill -9` | none lost | `tests/cli/persistence.rs` |
 
 ## Entry points

@@ -8,4 +8,5 @@ mod restore;
 mod rooms;
 mod round2;
 mod round3;
+mod round4;
 mod scores;
