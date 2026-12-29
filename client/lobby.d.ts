@@ -52,7 +52,9 @@ declare class LobbyRoom {
   readonly isHost: boolean;
   on<K extends keyof LobbyEvents>(event: K, listener: (...args: LobbyEvents[K]) => void): () => void;
   off<K extends keyof LobbyEvents>(event: K, listener: (...args: LobbyEvents[K]) => void): void;
-  send(data: unknown, to?: "all" | "host" | number, options?: { every?: boolean }): boolean;
+  readonly waiting: number;
+  send(data: unknown, to?: "all" | "host" | number): boolean;
+  state(data: unknown, to?: "all" | "host" | number): boolean;
   leave(): void;
 }
 
@@ -64,6 +66,7 @@ declare class LobbyError extends Error {
 declare const lobby: {
   server: string;
   join(game: string, options?: LobbyJoinOptions): Promise<LobbyRoom>;
+  resume(game: string): Promise<LobbyRoom | null>;
   rooms(game: string, options?: { cursor?: string; limit?: number }): Promise<{ rooms: LobbyRoomInfo[]; next: string | null }>;
   score(game: string, value: number, options?: { name?: string }): Promise<{ rank: number }>;
   top(game: string, options?: { days?: number; limit?: number; cursor?: string }): Promise<{ scores: LobbyScore[]; next: string | null }>;

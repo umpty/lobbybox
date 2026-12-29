@@ -62,7 +62,8 @@ Measured on 2026-12-29 in a container of three processors with the server pinned
 | Budget | Target | Measured by |
 |---|---|---|
 | Delay of a message in a room while 1000 sockets send and never read, 100 send garbage and 100 vanish, each from its own address | 99th percentile under 50 ms | `examples/load.rs`: three runs, 27, 36 and 44 ms; the slowest message 56, 68 and 74 ms, so the slowest is not under 50 ms |
-| The same with nobody else on the server | median under 1 ms | 0.3 to 0.6 ms, 99th percentile 3 to 10 ms |
+| The same with nobody else on the server | median under 1 ms | builder: 0.3 to 0.6 ms, 99th percentile 3 to 10 ms. Reviewer (one processor each for server and prober, busy Mac): median 0.31 and 0.37 ms, 99th percentile 36 and 41 ms, slowest 38 and 41 ms. The 99th percentile of this setup is about 40 ms with or without an attack, so it measures the Mac and the pings, not the server |
+| Delay of a message over a line with 80 ms there and back (reviewer, two players sending, one listening) | not more than the line plus a few ms | before `TCP_NODELAY`: median 125 ms, 90th percentile 158 ms; with it: 82 and 83 ms. Set on every accepted connection; not measured again here |
 | Memory with those 1200 sockets | under 100 MB | 19 to 67 MB resident |
 | A score that was answered is not lost on `kill -9` | none lost | `tests/cli/persistence.rs` |
 

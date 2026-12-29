@@ -112,7 +112,15 @@
   $("tap").addEventListener("click", () => {
     if (!running) return;
     taps += 1;
-    room.send({ k: "taps", n: taps });
+    room.state({ k: "taps", n: taps });
   });
   drawTop().catch(() => {});
+  lobby
+    .resume(GAME)
+    .then((back) => {
+      if (back === null) return;
+      room = back;
+      wire();
+    })
+    .catch(() => {});
 })();

@@ -29,6 +29,7 @@ test("the script of the README runs as it stands in the browser", async ({ page 
   await expect.poll(() => logs.some((line) => line.includes("1840")), { timeout: 15000 }).toBe(true);
   expect(errors).toEqual([]);
   expect(logs.some((line) => /^\["[BCDFGHJKMPRSTXZ]{4}"\]$/.test(line))).toBe(true);
+  expect(logs.some((line) => line.includes('{"shot":"left"}'))).toBe(true);
   expect(logs.some((line) => line.includes('{"x":4,"y":7}'))).toBe(true);
 });
 
@@ -38,43 +39,4 @@ test("a page whose origin is not given to the server is told what to check", asy
   const message = await page.evaluate(() => lobby.join("snake").then(() => "joined", (error) => error.message));
   expect(message).toContain("--origin");
   expect(message).toContain("http://127.0.0.1:8000");
-});
-
-test("a game that sends on every frame is slowed by the library and keeps its place", async ({ browser }) => {
-  const context = await browser.newContext();
-  const first = await context.newPage();
-  await first.goto("http://localhost:8000/");
-  await first.evaluate(async () => {
-    window.room = await lobby.join("snake");
-  });
-  const code = await first.evaluate(() => window.room.code);
-  const second = await context.newPage();
-  await second.goto("http://localhost:8000/");
-  await second.evaluate(async (code) => {
-    window.room = await lobby.join("snake", { code });
-    window.got = [];
-    window.room.on("message", (from, data) => window.got.push(data.x));
-    window.problems = [];
-    window.room.on("problem", (type) => window.problems.push(type));
-  }, code);
-  await first.evaluate(
-    () =>
-      new Promise((done) => {
-        let frame = 0;
-        const timer = setInterval(() => {
-          window.room.send({ x: frame });
-          frame += 1;
-          if (frame === 240) {
-            clearInterval(timer);
-            done();
-          }
-        }, 16);
-      }),
-  );
-  await expect.poll(() => second.evaluate(() => window.got.at(-1)), { timeout: 5000 }).toBe(239);
-  const count = await second.evaluate(() => window.got.length);
-  expect(count).toBeLessThan(130);
-  expect(count).toBeGreaterThan(40);
-  expect(await first.evaluate(() => window.room.connected)).toBe(true);
-  await context.close();
 });

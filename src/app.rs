@@ -10,6 +10,14 @@ use crate::hub::{Hub, Stats};
 use crate::limits::Limits;
 use crate::store::Store;
 
+static PROXY_HINT: crate::log::Throttle = crate::log::Throttle::new();
+
+pub(crate) const PROXY_ADVICE: &str = "a request carries X-Forwarded-For from an address that is not named: when a proxy is in front, name it with --trust-proxy, or every player shares one set of limits";
+
+fn hint_proxy() {
+    crate::log::event(PROXY_ADVICE, &[]);
+}
+
 pub(crate) struct App {
     pub(crate) config: Config,
     pub(crate) hub: Arc<Hub>,
@@ -23,6 +31,9 @@ pub(crate) struct App {
 
 pub(crate) fn client_address(app: &App, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
     if !app.config.trusts(peer) {
+        if headers.contains_key("x-forwarded-for") && PROXY_HINT.allow() {
+            hint_proxy();
+        }
         return peer;
     }
     headers

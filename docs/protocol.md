@@ -9,7 +9,7 @@ Connect to `/v1/ws` with an `Origin` that the server allows. Every message is on
 | `{"t":"join","game":"snake"}` | Make a room. Add `"public":true` to list it, `"name":"..."` to ask for a name. |
 | `{"t":"join","game":"snake","code":"KXTR"}` | Join a room. |
 | `{"t":"back","game":"snake","code":"KXTR","secret":"..."}` | Come back to a place with the secret that `joined` gave. |
-| `{"t":"send","to":"all","data":{...}}` | Send `data`, any JSON. `to` is `"all"` (the default, the sender too), `"host"` or the number of a player. |
+| `{"t":"send","to":"all","n":7,"data":{...}}` | Send `data`, any JSON. `to` is `"all"` (the default, the sender too), `"host"` or the number of a player. `n` is optional: a counter that starts at 1 and goes up by one for each message of the player. A message with `n` is passed on once, in order, and confirmed with `ack`; a message without `n` is passed on as it comes and not confirmed. |
 | `{"t":"leave"}` | Leave at once. |
 
 Unknown fields are refused.
@@ -21,7 +21,8 @@ Unknown fields are refused.
 | `{"t":"joined","code","game","you","name","secret","host","public","hold","back","players":[{"id","name","here"}]}` | The first answer, also after `back`. Keep `secret` in memory. |
 | `{"t":"msg","seq","from","to","data"}` | A message. `seq` is given out by the room, so it is the same for everybody. |
 | `{"t":"join","id","name"}`, `{"t":"away","id"}`, `{"t":"back","id"}`, `{"t":"left","id"}` | A player came, lost the connection, came back or is gone. |
-| `{"t":"host","id"}` | The host role moved. |
+| `{"t":"host","id"}` | The host role moved. A host who comes back after the role moved on during the absence gets it back. |
+| `{"t":"ack","n"}` | The message with that number and every one before it was passed on. A number that was seen before is confirmed again and not passed on twice. A number that skips one is refused with the error `again`. |
 | `{"t":"error","type","message"}` | A refusal, see [errors.md](errors.md). A socket is closed after a refusal of `join` or `back`, after too many mistakes and when it sends too much. |
 
 The server sends a ping every 5 seconds. A connection that has been silent for 15 seconds counts as lost. A socket that sends more than 30 messages or 32 KB a second has the surplus dropped, with an error `rate` once a second; one that sends ten times that is closed and its address is turned away for ten seconds.

@@ -7,4 +7,5 @@ mod persistence;
 mod restore;
 mod rooms;
 mod round2;
+mod round3;
 mod scores;

@@ -34,3 +34,4 @@ Every refusal of the HTTP interface is a problem document (RFC 9457) with the fi
 | `no_score` | HTTP | No score with that number (owner interface). |
 | `too_slow` | socket | No first message arrived in time. |
 | `bad_request` | HTTP | The request is not valid in a way that has no name of its own. |
+| `again` | socket | A message with a number arrived before the one that comes before it: send from the first that was not confirmed. The library does this by itself. |

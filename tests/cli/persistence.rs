@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::common::{ORIGIN, http, temp_dir};
 
-fn start(data: &std::path::Path) -> (Child, std::net::SocketAddr) {
+pub(crate) fn start(data: &std::path::Path) -> (Child, std::net::SocketAddr) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_lobbybox"))
         .args([
             "serve",

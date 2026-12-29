@@ -9,6 +9,9 @@ const admin = "http://127.0.0.1:7878/admin";
 const key = () => readFileSync(`${data}/admin.key`, "utf8").trim();
 
 async function signIn(page, value = key()) {
+  if (process.env.LOBBYBOX_E2E_ADMIN_JS) {
+    await page.route("**/admin/admin.js", (route) => route.fulfill({ contentType: "text/javascript", body: readFileSync(process.env.LOBBYBOX_E2E_ADMIN_JS, "utf8") }));
+  }
   await page.goto(admin);
   await page.getByLabel("Key").fill(value);
   await page.getByRole("button", { name: "Open" }).click();
@@ -119,4 +122,35 @@ test("a server that is gone is said in plain words and the old figures are marke
   await page.getByRole("link", { name: "Rooms" }).click();
   await expect(page.locator("#rooms-state")).toHaveText("The server cannot be reached");
   await expect(page.locator("#figures")).toHaveAttribute("data-stale", "1");
+});
+
+test("a database that cannot be written is said on the page", async ({ page }) => {
+  await page.route("**/admin/api/status", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.storage_failing_since = "2026-12-29T10:00:00Z";
+    await route.fulfill({ response, json: body });
+  });
+  await signIn(page);
+  await expect(page.locator("#storage")).toBeVisible();
+  await expect(page.locator("#storage")).toContainText("cannot be written");
+});
+
+test("two quick clicks on Remove do not remove anything", async ({ page, browser }) => {
+  const game = await browser.newContext();
+  const player = await game.newPage();
+  await player.goto("http://localhost:8000/");
+  const value = 20 + Math.floor(Math.random() * 79);
+  await player.evaluate((value) => lobby.score("taprace", value, { name: "Brave Seal" }), value).catch(() => {});
+  await signIn(page);
+  await page.getByRole("link", { name: "Scores" }).click();
+  const withValue = page.locator("#scores-body tr").filter({ has: page.locator("td.num", { hasText: new RegExp(`^${value}$`) }) });
+  await expect(withValue.first()).toBeVisible();
+  const before = await withValue.count();
+  const remove = withValue.first().getByRole("button");
+  await remove.dblclick();
+  await expect(remove).toHaveText("Sure?");
+  await page.waitForTimeout(300);
+  await expect(withValue).toHaveCount(before);
+  await game.close();
 });

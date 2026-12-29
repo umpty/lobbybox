@@ -49,6 +49,7 @@ pub(crate) enum Cmd {
         player: u32,
         conn: u64,
         to: To,
+        n: Option<u64>,
         data: Box<RawValue>,
     },
     Leave {
@@ -81,9 +82,11 @@ struct Player {
     secret: String,
     conn: Option<Conn>,
     away_since: Option<Instant>,
+    last_n: u64,
 }
 
 struct Room {
+    loaned_from: Option<u32>,
     meta: Arc<Meta>,
     settings: Settings,
     players: Vec<Player>,
@@ -118,6 +121,7 @@ pub(crate) fn spawn(
         settings,
         players: Vec::new(),
         host: 0,
+        loaned_from: None,
         next_id: 1,
         seq: 0,
         bucket: Bucket::new(settings.room_rate, settings.room_rate * 2.0, now),
@@ -187,8 +191,9 @@ impl Room {
                 player,
                 conn,
                 to,
+                n,
                 data,
-            } => self.relay(player, conn, to, &data),
+            } => self.relay(player, conn, to, n, &data),
             Cmd::Leave { player, conn } => {
                 if self.owns(player, conn) {
                     self.remove(player);
@@ -255,6 +260,7 @@ impl Room {
             secret: hex(&random_bytes::<24>()),
             conn: Some(conn),
             away_since: None,
+            last_n: 0,
         });
         let index = self.players.len() - 1;
         self.fix_host(false);
@@ -275,6 +281,11 @@ impl Room {
         let id = self.players[index].id;
         self.players[index].conn = Some(conn);
         self.players[index].away_since = None;
+        if self.loaned_from == Some(id) {
+            self.loaned_from = None;
+            self.host = id;
+            self.broadcast(Some(id), &protocol::event("host", id, None));
+        }
         self.fix_host(false);
         let welcome = self.snapshot(index, true);
         self.push(index, welcome);
@@ -323,6 +334,9 @@ impl Room {
             return;
         };
         self.players.remove(index);
+        if self.loaned_from == Some(id) {
+            self.loaned_from = None;
+        }
         self.broadcast(None, &protocol::event("left", id, None));
         self.fix_host(true);
     }
@@ -349,6 +363,18 @@ impl Room {
             })
             .map(|player| player.id);
         if let Some(next) = next.filter(|next| *next != self.host) {
+            let old = self.host;
+            let old_is_away = self
+                .players
+                .iter()
+                .any(|player| player.id == old && player.conn.is_none());
+            let next_is_here = self
+                .players
+                .iter()
+                .any(|player| player.id == next && player.conn.is_some());
+            if old != 0 && old_is_away && next_is_here && self.loaned_from.is_none() {
+                self.loaned_from = Some(old);
+            }
             self.host = next;
             if announce || self.players.iter().filter(present).count() > 1 {
                 self.broadcast(None, &protocol::event("host", next, None));
@@ -384,19 +410,37 @@ impl Room {
         }
     }
 
-    fn relay(&mut self, player: u32, conn: u64, to: To, data: &RawValue) {
+    fn relay(&mut self, player: u32, conn: u64, to: To, n: Option<u64>, data: &RawValue) {
         if !self.owns(player, conn) {
             return;
         }
         let Some(sender) = self.index_of(player) else {
             return;
         };
+        if let Some(n) = n {
+            let last = self.players[sender].last_n;
+            if n <= last {
+                self.push(sender, protocol::ack(n));
+                return;
+            }
+            if n > last + 1 {
+                self.push(
+                    sender,
+                    protocol::failure("again", "an earlier message is missing: send from there"),
+                );
+                return;
+            }
+        }
         if !self.bucket.take(Instant::now()) {
             self.push(
                 sender,
                 protocol::failure("busy", "the room gets too many messages"),
             );
             return;
+        }
+        if let Some(n) = n {
+            self.players[sender].last_n = n;
+            self.push(sender, protocol::ack(n));
         }
         let targets: Vec<u32> = match to {
             To::All => self

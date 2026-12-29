@@ -24,6 +24,17 @@ pub use rules::{Refusal, Rules, parse_rules};
 pub use server::{Running, start};
 
 #[doc(hidden)]
+pub fn capture_log() {
+    log::capture();
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn captured_log() -> Vec<String> {
+    log::captured()
+}
+
+#[doc(hidden)]
 pub mod fuzzing {
     use serde_json::Value;
 
@@ -46,7 +57,7 @@ pub mod fuzzing {
     /// When the delivered data differs from the data that was sent.
     #[must_use]
     pub fn relay(text: &str) -> bool {
-        let Ok(Request::Send { to, data }) = protocol::parse(text) else {
+        let Ok(Request::Send { to, data, .. }) = protocol::parse(text) else {
             return false;
         };
         let sent: Value = serde_json::from_str(data.get()).expect("the parser gave valid data");

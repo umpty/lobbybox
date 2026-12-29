@@ -55,10 +55,11 @@ impl Health {
         Some(self.failing_since.load(Ordering::Relaxed)).filter(|since| *since != 0)
     }
 
-    fn record(&self, result: Result<(), &rusqlite::Error>) {
+    fn record(&self, result: Result<(), &rusqlite::Error>, write: bool) {
         let now = crate::util::unix_now();
         match result {
-            Ok(()) => self.failing_since.store(0, Ordering::Relaxed),
+            Ok(()) if write => self.failing_since.store(0, Ordering::Relaxed),
+            Ok(()) => {}
             Err(error) => {
                 _ = self.failing_since.compare_exchange(
                     0,
@@ -82,6 +83,28 @@ impl Health {
 pub(crate) struct Store {
     jobs: SyncSender<Job>,
     health: Arc<Health>,
+}
+
+#[derive(Debug)]
+pub(crate) enum LockError {
+    Busy,
+    Failed(String),
+}
+
+pub(crate) fn lock_data(dir: &Path) -> Result<fs::File, LockError> {
+    let path = dir.join("lobbybox.lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| LockError::Failed(format!("cannot open {}: {error}", path.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(LockError::Busy),
+        Err(fs::TryLockError::Error(error)) => Err(LockError::Failed(error.to_string())),
+    }
 }
 
 pub(crate) fn data_dir_ready(dir: &Path) -> Result<(), String> {
@@ -160,13 +183,14 @@ impl Store {
 
     async fn run<T: Send + 'static>(
         &self,
+        write: bool,
         work: impl FnOnce(&mut Connection) -> Result<T, rusqlite::Error> + Send + 'static,
     ) -> Result<T, StoreError> {
         let (reply, answer) = oneshot::channel();
         let health = Arc::clone(&self.health);
         let job: Job = Box::new(move |conn| {
             let result = work(conn);
-            health.record(result.as_ref().map(|_| ()));
+            health.record(result.as_ref().map(|_| ()), write);
             _ = reply.send(result);
         });
         match self.jobs.try_send(job) {
@@ -188,7 +212,7 @@ impl Store {
         rules: Rules,
         now: i64,
     ) -> Result<Added, StoreError> {
-        self.run(move |conn| {
+        self.run(true, move |conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let last_minute: u32 = tx.query_row(
                 "SELECT COUNT(*) FROM scores WHERE game = ?1 AND name = ?2 AND at > ?3",
@@ -229,7 +253,7 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Entry>, StoreError> {
-        self.run(move |conn| {
+        self.run(false, move |conn| {
             let mut statement = conn.prepare(
                 "SELECT name, value, at FROM (
                    SELECT name, value, at, ROW_NUMBER() OVER (
@@ -257,7 +281,7 @@ impl Store {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<Entry>, StoreError> {
-        self.run(move |conn| {
+        self.run(false, move |conn| {
             let mut statement = conn.prepare(
                 "SELECT id, game, name, value, at FROM scores
                  WHERE (?1 IS NULL OR game = ?1) AND id < ?2 ORDER BY id DESC LIMIT ?3",
@@ -278,8 +302,10 @@ impl Store {
     }
 
     pub(crate) async fn delete(&self, id: i64) -> Result<bool, StoreError> {
-        self.run(move |conn| Ok(conn.execute("DELETE FROM scores WHERE id = ?1", [id])? > 0))
-            .await
+        self.run(true, move |conn| {
+            Ok(conn.execute("DELETE FROM scores WHERE id = ?1", [id])? > 0)
+        })
+        .await
     }
 
     pub(crate) async fn prune(
@@ -287,7 +313,7 @@ impl Store {
         keep: Vec<(String, u32)>,
         now: i64,
     ) -> Result<usize, StoreError> {
-        self.run(move |conn| {
+        self.run(true, move |conn| {
             let tx = conn.transaction()?;
             let mut removed = 0;
             for (game, days) in keep {
@@ -303,8 +329,10 @@ impl Store {
     }
 
     pub(crate) async fn ping(&self) -> Result<(), StoreError> {
-        self.run(|conn| conn.pragma_update(None, "user_version", SCHEMA_VERSION))
-            .await
+        self.run(true, |conn| {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        })
+        .await
     }
 
     pub(crate) fn failing_since(&self) -> Option<i64> {
@@ -312,8 +340,10 @@ impl Store {
     }
 
     pub(crate) async fn count(&self) -> Result<i64, StoreError> {
-        self.run(|conn| conn.query_row("SELECT COUNT(*) FROM scores", [], |row| row.get(0)))
-            .await
+        self.run(false, |conn| {
+            conn.query_row("SELECT COUNT(*) FROM scores", [], |row| row.get(0))
+        })
+        .await
     }
 }
 
@@ -413,6 +443,14 @@ pub(crate) fn backup_to(data: &Path, target: &Path) -> Result<Checked, String> {
     result
 }
 
+pub(crate) fn same_content(after: &Checked, wanted: &Checked) -> Result<(), String> {
+    if after == wanted {
+        Ok(())
+    } else {
+        Err("the database after the restore does not match the file".to_string())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Restored {
     pub(crate) checked: Checked,
@@ -453,11 +491,26 @@ pub(crate) fn restore_from(source: &Path, data: &Path) -> Result<Restored, Strin
     let mut kept = None;
     let mut damaged = None;
     if destination.exists() {
-        if check_file(&destination).is_ok() {
+        let present = check_file(&destination);
+        if let Err(why) = &present
+            && why.contains("not a lobbybox database (version")
+        {
+            return Err(format!(
+                "the database that is there is of a newer version of lobbybox and is left alone: {why}"
+            ));
+        }
+        if present.is_ok() {
             let copy = free_name(data, &format!("{DB_FILE}.before-restore"));
             backup_to(data, &copy)?;
             kept = Some(copy);
         } else {
+            match lock_data(data) {
+                Ok(_lock) => {}
+                Err(LockError::Busy) => {
+                    return Err("the database is damaged and a server is running on it: stop the server and run the restore again".to_string());
+                }
+                Err(LockError::Failed(why)) => return Err(why),
+            }
             damaged = Some(put_aside(&destination, data)?);
         }
     }
@@ -471,9 +524,7 @@ pub(crate) fn restore_from(source: &Path, data: &Path) -> Result<Restored, Strin
         .map_err(|error| format!("could not replace the database: {error}"))?;
     drop(to);
     let after = check_file(&destination)?;
-    if after != incoming {
-        return Err("the database after the restore does not match the file".to_string());
-    }
+    same_content(&after, &incoming)?;
     Ok(Restored {
         checked: after,
         kept,
@@ -685,11 +736,15 @@ mod tests {
             .await
             .unwrap();
         let pages: i64 = store
-            .run(|conn| conn.query_row("PRAGMA page_count", [], |row| row.get(0)))
+            .run(false, |conn| {
+                conn.query_row("PRAGMA page_count", [], |row| row.get(0))
+            })
             .await
             .unwrap();
         store
-            .run(move |conn| conn.pragma_update(None, "max_page_count", pages))
+            .run(true, move |conn| {
+                conn.pragma_update(None, "max_page_count", pages)
+            })
             .await
             .unwrap();
         assert_eq!(store.failing_since(), None);
@@ -716,11 +771,38 @@ mod tests {
         assert!(failed, "the database ran out of room");
         assert!(store.failing_since().is_some());
         store
-            .run(|conn| conn.pragma_update(None, "max_page_count", 1_000_000))
+            .run(true, |conn| {
+                conn.pragma_update(None, "max_page_count", 1_000_000)
+            })
             .await
             .unwrap();
         store.ping().await.unwrap();
         assert_eq!(store.failing_since(), None);
         _ = fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn the_content_of_two_databases_is_compared_and_not_only_the_number_of_rows() {
+        let one = dir("digest-one");
+        let two = dir("digest-two");
+        for (path, name) in [(&one, "Calm Fox"), (&two, "Kind Seal")] {
+            data_dir_ready(path).unwrap();
+            let conn = open_connection(&path.join(DB_FILE)).unwrap();
+            conn.execute(
+                "INSERT INTO scores (game, name, value, at) VALUES ('g', ?1, 1, 1)",
+                [name],
+            )
+            .unwrap();
+        }
+        let (a, b) = (
+            check_file(&one.join(DB_FILE)).unwrap(),
+            check_file(&two.join(DB_FILE)).unwrap(),
+        );
+        assert_eq!(a.rows, b.rows);
+        assert_ne!(a.digest, b.digest);
+        assert!(same_content(&a, &a).is_ok());
+        assert!(same_content(&a, &b).is_err());
+        _ = fs::remove_dir_all(&one);
+        _ = fs::remove_dir_all(&two);
     }
 }

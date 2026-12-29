@@ -300,7 +300,7 @@ async fn the_database_holds_no_address_and_a_room_leaves_no_file() {
     assert!(
         names
             .iter()
-            .all(|n| n.starts_with("lobbybox.db") || n == "admin.key"),
+            .all(|n| n.starts_with("lobbybox.db") || n == "admin.key" || n == "lobbybox.lock"),
         "{names:?}"
     );
     server.stop().await;

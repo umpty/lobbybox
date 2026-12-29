@@ -122,6 +122,7 @@ fn the_errors_in_the_document_of_errors_are_the_ones_the_program_sends() {
         .concat(),
     );
     sent.remove("closed");
+    sent.remove("slowed");
     for code in &sent {
         assert!(
             documented.contains(code),
