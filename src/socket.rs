@@ -561,6 +561,7 @@ mod tests {
             public: false,
             max: 8,
             players: AtomicU32::new(0),
+            taken: AtomicU32::new(0),
             present: AtomicU32::new(0),
             messages: AtomicU64::new(0),
             sleeping_since: std::sync::atomic::AtomicI64::new(0),

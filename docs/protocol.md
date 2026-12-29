@@ -18,7 +18,7 @@ Unknown fields are refused.
 
 | Message | Meaning |
 |---|---|
-| `{"t":"joined","code","game","you","name","secret","host","public","hold","back","players":[{"id","name","here"}]}` | The first answer, also after `back`. The library keeps `secret` in the session storage of the tab. `last_n` is the last number that the server took from the player, `max` the longest message in bytes and `sleep` the seconds that a room with nobody present is kept. |
+| `{"t":"joined","code","game","you","name","secret","host","public","hold","sleep","last_n","max","back","players":[{"id","name","here"}]}` | The first answer, also after `back`. The library keeps `secret` in the session storage of the tab. `last_n` is the last number that the server took from the player, `max` the longest message in bytes and `sleep` the seconds that a room with nobody present is kept. |
 | `{"t":"msg","seq","from","to","data"}` | A message. `seq` is given out by the room, so it is the same for everybody. |
 | `{"t":"join","id","name"}`, `{"t":"away","id"}`, `{"t":"back","id"}`, `{"t":"left","id"}` | A player came, lost the connection, came back or is gone. |
 | `{"t":"host","id"}` | The host role moved. A host who comes back after the role moved on during the absence gets it back. |

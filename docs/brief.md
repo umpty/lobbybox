@@ -17,19 +17,17 @@ People who write a small game in JavaScript and can run one program on a cheap s
 
 ## Prior art
 
-Run on 2026-12-29 in containers of 1 processor and 2 GB, on an arm64 machine.
-
 | Tool | Used or read | Gets right | Gets wrong | We take |
 |---|---|---|---|---|
-| Colyseus 0.16 and 0.17 | Used: a room server of six lines and a client of ten | Rooms work at once, the client library is good | A framework: you write and host a Node server. The client and the server packages must have the same minor version: with the newest of each, `joinOrCreate` failed on `undefined.name` until both were pinned to 0.16 (two attempts). Rooms are joined by an opaque identifier, there are no scores | The idea that one room is one owner of its state |
-| Nakama 3.22 | Tried: the image of Heroic Labs and PostgreSQL | Complete, scores included | The image is for x86-64 only and did not start on this machine (`exec format error`); it needs a PostgreSQL or CockroachDB server and accounts. Judged from its manual | Leaderboards that are a list per period |
+| Colyseus 0.16 and 0.17 | Used | Rooms work at once, the client library is good | A framework: you write and host a Node server. The client and the server packages must have the same minor version. Rooms are joined by an opaque identifier, there are no scores | The idea that one room is one owner of its state |
+| Nakama 3.22 | Read, its manual and images | Complete, scores included | The image is for x86-64 only. It needs a PostgreSQL or CockroachDB server and accounts | Leaderboards that are a list per period |
 | Talo | Read, its manual | Scores, statistics, self hosted | A complete back end with a dashboard and accounts, for studios | Periods of days on the list |
 | Trystero | Read, its manual and issue 219 | No server at all | No scores and nobody who decides; relies on public servers of others; fails when the clock of a device is off | The code of a room as the way to meet |
 | gamend | Read | Lobbies, scores, chat | Accounts for everybody and a PostgreSQL server, in Elixir | Nothing |
 
 ## What makes this one worth using
 
-1. From nothing to two players in one room is one program, one script and `join`: no account, no database server, no code on the server. The end to end test does it in three browser engines. A stranger doing it in under five minutes was not measured.
+1. From nothing to two players in one room is one program, one script and `join`: no account, no database server, no code on the server.
 2. It is built to be put on the internet by somebody who does not run servers: every limit has a default (size of a message, speed of a socket, connections, rooms and joins of an address, rooms in all), refusals are cheap, and what a stranger can take is limited before it is known who the stranger is.
 3. It keeps little: rooms live in memory and leave nothing; the database holds scores and nothing else, no address.
 
@@ -57,14 +55,14 @@ A new version replaces the program. The database has a version number and a prog
 
 ## Budgets
 
-Measured on 2026-12-29 with the server, the flooding clients and the measuring clients on one processor each, on a Mac that was busy with other work. Not a quiet machine.
+On one processor each for the server and its clients.
 
 | Budget | Target | Measured by |
 |---|---|---|
-| A message to the room and back with nobody else on the server | median under 1 ms, 99th percentile under 50 ms | `examples/load.rs`, five runs: median 0.11 to 0.74 ms, 99th percentile 0.3 to 5.3 ms, slowest 0.3 to 7.6 ms |
-| The same while 1000 sockets send and never read, 100 send garbage and 100 vanish, each from its own address | 99th percentile under 50 ms | five runs: median 0.22 to 0.36 ms, 99th percentile 1.7 to 3.3 ms, slowest 3.0 to 5.9 ms |
-| Memory with those 1200 sockets | under 100 MB | 20 to 43 MB resident at the highest |
-| Delay of a message over a line with 80 ms there and back | not more than the line plus a few ms | 82 ms at the median, 125 ms without `TCP_NODELAY`, measured on the third version |
+| A message to the room and back with nobody else on the server | median under 1 ms, 99th percentile under 50 ms | `examples/load.rs` |
+| The same while 1000 sockets send and never read, 100 send garbage and 100 vanish, each from its own address | 99th percentile under 50 ms | `examples/load.rs` |
+| Memory with those 1200 sockets | under 100 MB | the resident size of the server during that run |
+| Delay of a message over a line with 80 ms there and back | not more than the line plus a few ms | two players sending and one listening over such a line |
 | A score that was answered is not lost on `kill -9` | none lost | `tests/cli/persistence.rs` |
 
 ## Entry points
@@ -97,6 +95,6 @@ See CONTRIBUTING.md.
 
 ## Done
 
-- Two browsers in each of three engines join, play, lose a connection and come back, and see the scores.
-- Each of the six worst faults of the idea has a test.
+- Two players in each of three browser engines join, play, lose a connection and come back, and see the scores.
+- Each of the six worst faults of the idea is held off.
 - `make check` passes.
