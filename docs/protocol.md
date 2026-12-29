@@ -1,0 +1,31 @@
+# Messages on the socket
+
+Connect to `/v1/ws` with an `Origin` that the server allows. Every message is one text frame of JSON, at most 16 KB (the first one at most 1 KB). The first message must arrive within 5 seconds.
+
+## From the player
+
+| Message | Meaning |
+|---|---|
+| `{"t":"join","game":"snake"}` | Make a room. Add `"public":true` to list it, `"name":"..."` to ask for a name. |
+| `{"t":"join","game":"snake","code":"KXTR"}` | Join a room. |
+| `{"t":"back","game":"snake","code":"KXTR","secret":"..."}` | Come back to a place with the secret that `joined` gave. |
+| `{"t":"send","to":"all","data":{...}}` | Send `data`, any JSON. `to` is `"all"` (the default, the sender too), `"host"` or the number of a player. |
+| `{"t":"leave"}` | Leave at once. |
+
+Unknown fields are refused.
+
+## From the server
+
+| Message | Meaning |
+|---|---|
+| `{"t":"joined","code","game","you","name","secret","host","public","hold","back","players":[{"id","name","here"}]}` | The first answer, also after `back`. Keep `secret` in memory. |
+| `{"t":"msg","seq","from","to","data"}` | A message. `seq` is given out by the room, so it is the same for everybody. |
+| `{"t":"join","id","name"}`, `{"t":"away","id"}`, `{"t":"back","id"}`, `{"t":"left","id"}` | A player came, lost the connection, came back or is gone. |
+| `{"t":"host","id"}` | The host role moved. |
+| `{"t":"error","type","message"}` | A refusal, see [errors.md](errors.md). A socket is closed after a refusal of `join` or `back`, after too many mistakes and when it sends too much. |
+
+The server sends a ping every 20 seconds. A connection that has been silent for 50 seconds counts as lost.
+
+## Order
+
+Within a room the order of `msg` is the order of `seq`. Between rooms there is none.

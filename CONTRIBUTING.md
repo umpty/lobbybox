@@ -13,3 +13,13 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 - Rust through [rustup](https://rustup.rs); the toolchain is pinned in `rust-toolchain.toml`
 - make
 - `make setup` installs the remaining tools
+- Docker, to build `client/lobby.js` (`make client`) and to run the browser tests in `e2e/`, which need Playwright 1.65.2 with its browsers
+
+## Deviations
+
+- **No Windows build.** The program uses permissions and file modes of Unix for its database and its key, and nothing was tested elsewhere.
+- **The browser library is plain TypeScript.** `client/src/lobby.ts` is compiled by `tsc` into `client/lobby.js`, which is committed because the program embeds it. `make client` rebuilds it in a container and fails when the committed file differs. biome and knip are not used for this one file.
+- **A score is not sent with an idempotency key.** The rule that refuses the same value from the same name within a few minutes does the work, and answers 409.
+- **Lists of scores are paged by a number, not a cursor that hides it.** A page is at most 100 long and the number is at most 10,000.
+- **`examples/load.rs` is the load program**, not a benchmark of `criterion`. It prints what it measured and does not fail.
+- **The browser tests are not in `make check`.** They need a Linux container with three browsers: `make e2e` runs them.

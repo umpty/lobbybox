@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="description" content="Owner page of a lobbybox server">
+<title>lobbybox</title>
+<link rel="stylesheet" href="/admin/admin.css">
+<script src="/admin/admin.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <h1 class="wordmark">lobbybox</h1>
+  <nav id="tabs" class="tabs" aria-label="Sections" hidden>
+    <a href="#rooms" id="tab-rooms">Rooms</a>
+    <a href="#scores" id="tab-scores">Scores</a>
+  </nav>
+  <button type="button" id="lock" class="quiet" hidden>Lock</button>
+</header>
+<main>
+  <form id="gate" class="panel gate" autocomplete="off">
+    <label for="key">Key</label>
+    <input id="key" type="password" autocomplete="current-password" spellcheck="false" required>
+    <button type="submit" class="primary">Open</button>
+    <p id="gate-error" class="problem" role="alert" hidden></p>
+  </form>
+  <div id="app" hidden>
+    <dl class="figures" id="figures"></dl>
+    <section id="rooms" aria-labelledby="tab-rooms">
+      <div class="panel" tabindex="0" role="region" aria-label="Rooms table">
+        <table>
+          <thead><tr><th>Code</th><th>Game</th><th class="num">Players</th><th class="num">Here</th><th class="num">Messages</th><th class="num">Age</th></tr></thead>
+          <tbody id="rooms-body"></tbody>
+        </table>
+        <p id="rooms-state" class="state" role="status"></p>
+      </div>
+    </section>
+    <section id="scores" aria-labelledby="tab-scores" hidden>
+      <div class="filter">
+        <label for="game">Game</label>
+        <select id="game"><option value="">All</option></select>
+      </div>
+      <div class="panel" tabindex="0" role="region" aria-label="Scores table">
+        <table>
+          <thead><tr><th>Name</th><th>Game</th><th class="num">Score</th><th>When</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+          <tbody id="scores-body"></tbody>
+        </table>
+        <p id="scores-state" class="state" role="status"></p>
+      </div>
+      <button type="button" id="more" class="outline" hidden>More</button>
+    </section>
+  </div>
+</main>
+</body>
+</html>
