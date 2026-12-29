@@ -114,6 +114,7 @@
         name;
         host;
         players;
+        lastSeq = 0;
         connected = true;
         game;
         secret;
@@ -252,6 +253,7 @@
                     const from = whole(message["from"]);
                     const seq = whole(message["seq"]);
                     if (from !== undefined && seq !== undefined) {
+                        this.lastSeq = seq;
                         this.emit("message", from, message["data"], { seq, to: text(message["to"]) ?? "all" });
                     }
                     break;
