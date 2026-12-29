@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Json, Path, Query, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -364,7 +363,7 @@ async fn top(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewScore {
+pub(crate) struct NewScore {
     name: String,
     value: serde_json::Number,
 }
@@ -397,25 +396,23 @@ fn refusal(why: Refusal) -> Response {
     }
 }
 
-fn score_input(app: &App, headers: &HeaderMap, body: &[u8]) -> Result<(String, i64), Response> {
-    let json_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
-        });
-    if !json_type {
-        return Err(problem(
+fn score_input(
+    app: &App,
+    payload: Result<Json<NewScore>, JsonRejection>,
+) -> Result<(String, i64), Response> {
+    let Json(new) = payload.map_err(|rejection| match rejection {
+        JsonRejection::MissingJsonContentType(_) => problem(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "media_type",
             "Send application/json",
-        ));
-    }
-    let new = serde_json::from_slice::<NewScore>(body)
-        .map_err(|_| problem(StatusCode::BAD_REQUEST, "body", "The body is not a score"))?;
+        ),
+        JsonRejection::BytesRejection(_) => problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_big",
+            "The request is too large",
+        ),
+        _ => problem(StatusCode::BAD_REQUEST, "body", "The body is not a score"),
+    })?;
     let value = new.value.as_i64().ok_or_else(|| {
         problem(
             StatusCode::BAD_REQUEST,
@@ -438,7 +435,7 @@ async fn add_score(
     Extension(peer): Extension<Peer>,
     Path(game): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    payload: Result<Json<NewScore>, JsonRejection>,
 ) -> Response {
     if allowed_origin(&app, &headers).is_none() {
         return problem(
@@ -465,7 +462,7 @@ async fn add_score(
             denied.retry_after,
         );
     }
-    let (name, value) = match score_input(&app, &headers, &body) {
+    let (name, value) = match score_input(&app, payload) {
         Ok(input) => input,
         Err(response) => return response,
     };
