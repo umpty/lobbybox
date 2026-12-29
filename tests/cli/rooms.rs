@@ -133,12 +133,15 @@ async fn coming_back_needs_the_secret_and_the_name_is_not_enough() {
     let server = Server::start().await;
     let (first, one, _second, _, code) = two_players(&server, "snake").await;
     first.drop_connection();
-    for secret in ["", "wrong", one["name"].as_str().unwrap(), &"0".repeat(48)] {
+    for (case, guess) in ["", "wrong", one["name"].as_str().unwrap(), &"0".repeat(48)]
+        .into_iter()
+        .enumerate()
+    {
         let mut thief = server.connect().await;
         thief
-            .send(json!({"t": "back", "game": "snake", "code": code, "secret": secret}))
+            .send(json!({"t": "back", "game": "snake", "code": code, "secret": guess}))
             .await;
-        assert_eq!(thief.next().await["type"], "no_room", "secret {secret:?}");
+        assert_eq!(thief.next().await["type"], "no_room", "guess number {case}");
         assert!(thief.closed().await);
     }
     let mut again = server.connect().await;
