@@ -27,6 +27,7 @@
         }
         return players;
     }
+    const SEND_EVERY = 50;
     const here = document.currentScript;
     const state = { server: here instanceof HTMLScriptElement && here.src ? new URL(here.src).origin : "" };
     let rememberedName;
@@ -73,8 +74,14 @@
                 clearTimeout(timer);
                 reject(error);
             };
-            socket.addEventListener("open", () => socket.send(JSON.stringify(first)));
-            socket.addEventListener("close", () => fail(new LobbyError("closed", "the connection closed")));
+            let opened = false;
+            socket.addEventListener("open", () => {
+                opened = true;
+                socket.send(JSON.stringify(first));
+            });
+            socket.addEventListener("close", () => fail(new LobbyError("closed", opened
+                ? "the connection closed"
+                : `the server did not accept the connection: is the origin of this page (${location.origin}) given to --origin?`)));
             socket.addEventListener("message", (event) => {
                 const data = event.data;
                 const message = typeof data === "string" ? JSON.parse(data) : undefined;
@@ -107,12 +114,16 @@
         name;
         host;
         players;
+        lastSeq = 0;
         connected = true;
         game;
         secret;
         hold;
         socket;
         ended = false;
+        lastSent = 0;
+        pacer;
+        queue = [];
         wake;
         listeners = {
             message: [],
@@ -157,10 +168,20 @@
             if (index >= 0)
                 list.splice(index, 1);
         }
-        send(data, to = "all") {
+        send(data, to = "all", options = {}) {
             if (!this.connected || this.socket.readyState !== WebSocket.OPEN)
                 return false;
-            this.socket.send(JSON.stringify({ t: "send", to, data }));
+            const key = options.every === true ? undefined : String(to);
+            const waiting = key === undefined ? undefined : this.queue.find((entry) => entry.key === key);
+            if (waiting) {
+                waiting.data = data;
+            }
+            else {
+                if (this.queue.length >= 200)
+                    this.queue.shift();
+                this.queue.push({ key, to, data });
+            }
+            this.flush();
             return true;
         }
         leave() {
@@ -168,10 +189,34 @@
                 return;
             this.ended = true;
             this.connected = false;
+            this.queue = [];
+            if (this.pacer !== undefined)
+                clearTimeout(this.pacer);
             if (this.socket.readyState === WebSocket.OPEN)
                 this.socket.send(JSON.stringify({ t: "leave" }));
             this.socket.close();
             this.emit("close", "left");
+        }
+        flush() {
+            if (this.pacer !== undefined)
+                return;
+            const wait = this.lastSent + SEND_EVERY - Date.now();
+            if (wait > 0) {
+                this.pacer = setTimeout(() => {
+                    this.pacer = undefined;
+                    this.flush();
+                }, wait);
+                return;
+            }
+            const entry = this.queue.shift();
+            if (entry === undefined)
+                return;
+            if (this.connected && this.socket.readyState === WebSocket.OPEN) {
+                this.socket.send(JSON.stringify({ t: "send", to: entry.to, data: entry.data }));
+                this.lastSent = Date.now();
+            }
+            if (this.queue.length > 0)
+                this.flush();
         }
         emit(event, ...args) {
             for (const listener of [...this.listeners[event]])
@@ -208,6 +253,7 @@
                     const from = whole(message["from"]);
                     const seq = whole(message["seq"]);
                     if (from !== undefined && seq !== undefined) {
+                        this.lastSeq = seq;
                         this.emit("message", from, message["data"], { seq, to: text(message["to"]) ?? "all" });
                     }
                     break;
@@ -271,6 +317,7 @@
         }
         async reconnect() {
             this.connected = false;
+            this.queue = [];
             this.emit("reconnecting");
             const deadline = Date.now() + this.hold * 1000;
             let wait = 250;

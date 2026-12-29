@@ -135,7 +135,10 @@ impl Room {
             let deadline = self.next_expiry();
             tokio::select! {
                 command = inbox.recv() => match command {
-                    Some(command) => self.handle(command),
+                    Some(command) => {
+                        self.handle(command);
+                        tokio::task::yield_now().await;
+                    }
                     None => break,
                 },
                 () = async {
@@ -424,5 +427,88 @@ impl Room {
                 self.push(index, Arc::clone(&text));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings {
+            hold: Duration::from_secs(60),
+            free_names: false,
+            room_rate: 1000.0,
+            inbox: 64,
+        }
+    }
+
+    fn conn(id: u64) -> (Conn, mpsc::Receiver<Arc<str>>) {
+        let (outbox, inbox) = mpsc::channel(64);
+        (Conn { id, outbox }, inbox)
+    }
+
+    async fn join(handle: &Handle, id: u64) -> (u32, mpsc::Receiver<Arc<str>>) {
+        let (conn, inbox) = conn(id);
+        let (reply, answer) = oneshot::channel();
+        handle
+            .commands
+            .send(Cmd::Join {
+                conn,
+                name: None,
+                reply,
+            })
+            .await
+            .unwrap();
+        (answer.await.unwrap().unwrap(), inbox)
+    }
+
+    #[tokio::test]
+    async fn the_end_of_an_old_connection_does_not_touch_the_player_who_came_back() {
+        let handle = spawn("BCDF".into(), "g".into(), false, 8, settings(), || {});
+        let (player, mut first) = join(&handle, 1).await;
+        let secret = {
+            let text = first.recv().await.unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value["secret"].as_str().unwrap().to_string()
+        };
+        let (second_conn, _second_inbox) = conn(2);
+        let (reply, answer) = oneshot::channel();
+        handle
+            .commands
+            .send(Cmd::Back {
+                conn: second_conn,
+                secret,
+                reply,
+            })
+            .await
+            .unwrap();
+        assert_eq!(answer.await.unwrap().unwrap(), player);
+        handle
+            .commands
+            .send(Cmd::Gone { player, conn: 1 })
+            .await
+            .unwrap();
+        let (_third, _third_inbox) = join(&handle, 3).await;
+        let (_fourth, _fourth_inbox) = join(&handle, 4).await;
+        assert_eq!(
+            handle.meta.present.load(Ordering::Relaxed),
+            2,
+            "the player who came back and the third are here"
+        );
+        handle
+            .commands
+            .send(Cmd::Gone { player, conn: 2 })
+            .await
+            .unwrap();
+        let (_fifth, _fifth_inbox) = join(&handle, 5).await;
+        let (_sixth, _sixth_inbox) = join(&handle, 6).await;
+        assert_eq!(
+            handle.meta.present.load(Ordering::Relaxed),
+            3,
+            "the end of the current connection does count"
+        );
     }
 }

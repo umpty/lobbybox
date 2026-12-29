@@ -35,7 +35,12 @@
   }
 
   async function call(method, path) {
-    const response = await fetch(path, { method, headers: { authorization: `Bearer ${key}` }, cache: "no-store" });
+    let response;
+    try {
+      response = await fetch(path, { method, headers: { authorization: `Bearer ${key}` }, cache: "no-store" });
+    } catch {
+      throw new ApiError("The server cannot be reached", 0);
+    }
     if (response.status === 204) return null;
     const body = await response.json().catch(() => null);
     if (!response.ok) {
@@ -53,13 +58,14 @@
   function figures(status) {
     const items = [
       ["Rooms open", status.rooms_open],
-      ["Connections", status.since_start.connections],
-      ["Joins", status.since_start.joins],
+      ["Players here", status.players_here],
+      ["Sockets now", status.sockets],
       ["Scores stored", status.scores_stored === null ? "n/a" : status.scores_stored],
       ["Refused", status.since_start.refused],
       ["Uptime", age(status.uptime)],
     ];
     const list = $("figures");
+    list.removeAttribute("data-stale");
     list.replaceChildren(
       ...items.map(([label, value]) => {
         const group = el("div");
@@ -67,6 +73,9 @@
         return group;
       }),
     );
+    const storage = $("storage");
+    storage.hidden = !status.storage_failing_since;
+    storage.textContent = status.storage_failing_since ? `The database cannot be written since ${status.storage_failing_since.replace("T", " ").replace("Z", "")}` : "";
   }
 
   function skeleton(body, columns) {
@@ -90,6 +99,7 @@
     }
     stateElement.textContent = `${error.message}`;
     stateElement.className = "state problem";
+    $("figures").setAttribute("data-stale", "1");
   }
 
   async function refreshRooms(first) {
@@ -103,17 +113,17 @@
         const row = el("tr");
         row.append(
           el("td", room.code, "code"),
-          el("td", room.game),
+          el("td", room.game, "wide"),
           el("td", `${room.players}/${room.max}`, "num"),
           el("td", String(room.here), "num"),
-          el("td", String(room.messages), "num"),
-          el("td", age(room.age), "num"),
+          el("td", String(room.messages), "num wide"),
+          el("td", age(room.age), "num wide"),
         );
         return row;
       });
       body.replaceChildren(...rows);
       state.className = "state";
-      state.textContent = rows.length === 0 ? "No rooms" : "";
+      state.textContent = rows.length === 0 ? "No rooms" : status.rooms_open > rows.length ? `Showing ${rows.length} of ${status.rooms_open}` : "";
       const select = field("game");
       if (select instanceof HTMLSelectElement && select.options.length === 1) {
         for (const game of status.games) select.append(new Option(game, game));
@@ -130,21 +140,32 @@
     const row = el("tr");
     const remove = el("button", "Remove", "danger");
     remove.type = "button";
+    remove.setAttribute("aria-label", `Remove ${score.name}, ${score.value}`);
+    let armedAt = 0;
     remove.addEventListener("click", async () => {
       if (!remove.dataset.sure) {
         remove.dataset.sure = "1";
         remove.textContent = "Sure?";
+        remove.setAttribute("aria-label", `Sure? Remove ${score.name}, ${score.value}`);
+        armedAt = Date.now();
         setTimeout(() => {
           delete remove.dataset.sure;
           remove.textContent = "Remove";
+          remove.setAttribute("aria-label", `Remove ${score.name}, ${score.value}`);
         }, 4000);
         return;
       }
+      if (Date.now() - armedAt < 600) return;
       remove.disabled = true;
       try {
         await call("DELETE", `/admin/api/scores/${score.id}`);
+        const next = row.nextElementSibling || row.previousElementSibling;
         row.remove();
+        const target = next ? next.querySelector("button") : null;
+        if (target) target.focus();
+        else $("scores-panel").focus();
         if (!$("scores-body").children.length) $("scores-state").textContent = "No scores";
+        figures(await call("GET", "/admin/api/status"));
       } catch (error) {
         remove.disabled = false;
         failure(error, $("scores-state"));
@@ -152,7 +173,13 @@
     });
     const last = el("td");
     last.append(remove);
-    row.append(el("td", score.name), el("td", score.game), el("td", String(score.value), "num"), el("td", score.at.replace("T", " ").replace("Z", "")), last);
+    row.append(
+      el("td", score.name),
+      el("td", score.game, "wide"),
+      el("td", String(score.value), "num"),
+      el("td", score.at.replace("T", " ").replace("Z", ""), "wide"),
+      last,
+    );
     return row;
   }
 
@@ -229,10 +256,12 @@
     lock.hidden = false;
     if (!location.hash) location.hash = "#rooms";
     show();
+    $("tab-rooms").focus();
     timer = setInterval(() => {
       if (document.visibilityState === "visible" && !location.hash.startsWith("#scores")) void refreshRooms(false);
     }, 5000);
   });
+  field("key").focus();
   lock.addEventListener("click", () => signOut(""));
   window.addEventListener("hashchange", show);
   field("game").addEventListener("change", () => void loadScores(false));

@@ -249,10 +249,11 @@ impl Limits {
         })
     }
 
-    pub(crate) fn ban(&self, address: IpAddr, now: Instant) {
+    pub(crate) fn ban(&self, address: IpAddr, now: Instant, duration: Duration) {
         let mut map = self.lock();
         if let Some(state) = self.state(&mut map, key(address), now) {
-            state.blocked_until = Some(now + self.config.block);
+            let until = now + duration;
+            state.blocked_until = Some(state.blocked_until.map_or(until, |old| old.max(until)));
         }
     }
 
@@ -368,7 +369,7 @@ mod tests {
     fn a_banned_address_cannot_connect_until_the_ban_ends() {
         let limits = Limits::new(config());
         let now = Instant::now();
-        limits.ban(ip(1), now);
+        limits.ban(ip(1), now, Duration::from_secs(60));
         assert!(limits.open(ip(1), now).is_err());
         assert!(limits.join(ip(1), now).is_err());
         assert!(limits.open(ip(2), now).is_ok());

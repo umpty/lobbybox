@@ -23,3 +23,14 @@ Every refusal of the HTTP interface is a problem document (RFC 9457) with the fi
 | `score_high` | HTTP | The score is above what the game allows. |
 | `score_rate` | HTTP | Too many scores from this name in a minute. |
 | `score_repeat` | HTTP | The same score from this name a moment ago. |
+| `value` | HTTP | The value of a score is not a whole number. |
+| `query` | HTTP | A parameter of the address is not valid. |
+| `body` | HTTP | The body of a request is not what the call takes. |
+| `media_type` | HTTP | The body is not sent as `application/json`. |
+| `name` | HTTP | The name of a score is not allowed. |
+| `method` | HTTP | That method is not allowed at this address. |
+| `storage` | HTTP | The database cannot be read or written now. |
+| `upgrade` | HTTP | The address speaks WebSocket and the request was not an upgrade. |
+| `no_score` | HTTP | No score with that number (owner interface). |
+| `too_slow` | socket | No first message arrived in time. |
+| `bad_request` | HTTP | The request is not valid in a way that has no name of its own. |

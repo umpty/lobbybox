@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-use crate::config::{Config, normalize_origin};
+use crate::config::{Config, Network, normalize_origin};
 use crate::log;
 use crate::rules::{Rules, parse_rules};
 use crate::server;
@@ -56,6 +56,12 @@ enum Command {
         #[arg(long, env = "LOBBYBOX_LISTEN", default_value = "127.0.0.1:7878")]
         listen: SocketAddr,
     },
+    /// Print the key of the owner page, for a server that runs in a container
+    AdminKey {
+        /// Directory of the data
+        #[arg(long, env = "LOBBYBOX_DATA")]
+        data: Option<PathBuf>,
+    },
     /// Print a completion script
     Completions {
         /// The shell
@@ -88,9 +94,9 @@ struct Serve {
     /// Pass on messages that hold a link
     #[arg(long)]
     allow_links: bool,
-    /// The program runs behind a proxy that sets X-Forwarded-For
-    #[arg(long)]
-    behind_proxy: bool,
+    /// Address or network of a proxy that sets X-Forwarded-For, such as 127.0.0.1 or 172.16.0.0/12, repeat for more
+    #[arg(long = "trust-proxy", value_name = "ADDRESS")]
+    trust_proxy: Vec<String>,
     /// Seconds a player keeps a place after the connection is lost
     #[arg(long, default_value_t = 60)]
     hold: u64,
@@ -178,7 +184,11 @@ fn config_from(serve: Serve) -> Result<Config, String> {
     config.listen = serve.listen;
     config.free_names = serve.free_names;
     config.allow_links = serve.allow_links;
-    config.behind_proxy = serve.behind_proxy;
+    config.trust_proxy = serve
+        .trust_proxy
+        .iter()
+        .map(|text| Network::parse(text))
+        .collect::<Result<Vec<_>, _>>()?;
     config.hold = Duration::from_secs(serve.hold);
     config.max_message = serve.max_message;
     config.rate = serve.rate;
@@ -255,11 +265,17 @@ fn restore(
     let data = data_dir(data)?;
     let incoming = crate::store::check_file(file)?;
     let present = data.join(DB_FILE);
-    let question = if present.exists() {
-        let now = crate::store::check_file(&present)?;
+    let question = if let (true, Ok(now)) = (present.exists(), crate::store::check_file(&present)) {
         format!(
             "replace the {} scores in {} by the {} scores in {}?",
             now.rows,
+            present.display(),
+            incoming.rows,
+            file.display()
+        )
+    } else if present.exists() {
+        format!(
+            "put the damaged {} aside and create it from the {} scores in {}?",
             present.display(),
             incoming.rows,
             file.display()
@@ -279,15 +295,23 @@ fn restore(
             return Ok(1);
         }
     }
-    let (after, safety) = restore_from(file, &data)?;
+    let restored = restore_from(file, &data)?;
+    if let Some(aside) = &restored.damaged {
+        writeln!(
+            out,
+            "the database that was there was damaged and was put aside as {}",
+            aside.display()
+        )
+        .map_err(|error| error.to_string())?;
+    }
     writeln!(
         out,
         "restored {} scores into {}",
-        after.rows,
+        restored.checked.rows,
         present.display()
     )
     .map_err(|error| error.to_string())?;
-    if let Some(copy) = safety {
+    if let Some(copy) = restored.kept {
         writeln!(out, "the earlier database is kept as {}", copy.display())
             .map_err(|error| error.to_string())?;
     }
@@ -343,6 +367,13 @@ pub fn run(arguments: &[OsString], out: &mut impl Write, err: &mut impl Write) -
         Command::Backup { file, data } => backup(&file, data, out).map(|()| 0),
         Command::Restore { file, data, yes } => restore(&file, data, yes, out, err),
         Command::Health { listen } => health(listen).map(|()| 0),
+        Command::AdminKey { data } => data_dir(data)
+            .and_then(|dir| {
+                crate::store::data_dir_ready(&dir)?;
+                crate::config::load_admin_key(&dir)
+            })
+            .and_then(|(key, _)| writeln!(out, "{key}").map_err(|error| error.to_string()))
+            .map(|()| 0),
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "lobbybox", out);
             Ok(0)

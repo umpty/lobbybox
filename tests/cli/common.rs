@@ -28,7 +28,10 @@ impl Server {
     }
 
     pub(crate) async fn with(tweak: impl FnOnce(&mut Config)) -> Self {
-        let dir = temp_dir("server");
+        Self::in_dir(temp_dir("server"), tweak).await
+    }
+
+    pub(crate) async fn in_dir(dir: PathBuf, tweak: impl FnOnce(&mut Config)) -> Self {
         let games = BTreeMap::from([
             ("snake".to_string(), Rules::default()),
             ("pong".to_string(), Rules::default()),
@@ -64,6 +67,12 @@ impl Server {
             Ok((socket, _)) => Ok(Client { socket }),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    pub(crate) async fn stop_keeping_data(self) -> PathBuf {
+        let dir = self.dir.clone();
+        self.running.stop().await;
+        dir
     }
 
     pub(crate) async fn stop(self) {

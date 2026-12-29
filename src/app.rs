@@ -22,7 +22,7 @@ pub(crate) struct App {
 }
 
 pub(crate) fn client_address(app: &App, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-    if !app.config.behind_proxy {
+    if !app.config.trusts(peer) {
         return peer;
     }
     headers

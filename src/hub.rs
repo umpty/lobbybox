@@ -13,6 +13,7 @@ pub(crate) struct Stats {
     pub(crate) joins: AtomicU64,
     pub(crate) scores: AtomicU64,
     pub(crate) refused: AtomicU64,
+    pub(crate) sockets: std::sync::atomic::AtomicI64,
 }
 
 #[derive(Debug, PartialEq, Eq)]

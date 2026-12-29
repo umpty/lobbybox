@@ -57,7 +57,7 @@ A new version replaces the program. The database has a version number and a prog
 
 ## Budgets
 
-Measured on 2026-12-29 in a container of one processor with the server on one core, on a Mac that was busy with other work. Not a quiet machine.
+Measured on 2026-12-29 in a container of three processors with the server pinned to one core, the attackers to another and the prober to a third, on a Mac that was busy with other work. Not a quiet machine, and not repeated after the limits of the second round (soft and hard rates, a ban of ten seconds). A reviewer measured the same with one processor for each of server, attackers and prober: median 0.5 to 1.3 ms, 99th percentile 14 to 29 ms, slowest 42 to 84 ms.
 
 | Budget | Target | Measured by |
 |---|---|---|
@@ -70,10 +70,10 @@ Measured on 2026-12-29 in a container of one processor with the server on one co
 
 | Input | Defended against |
 |---|---|
-| A TCP connection | At most 4096 at the same time, 64 for one address, none for an address that was turned away. A request that does not end is cut after 5 seconds. Headers are limited to 16 KB. Refused at the door, before a single byte is read |
+| A TCP connection | At most 4096 at the same time, 64 for one address (the address that a named proxy passes on, or the address of the connection), none for an address that was turned away. A request that does not end is cut after 5 seconds. Headers are limited to 16 KB. Refused at the door, before a single byte is read |
 | The upgrade to a socket | `Origin` must be one of the allowed ones, case folded, nothing else (RFC 6455 section 10.2); a program outside a browser can invent it, so this is no protection against cheating |
 | The first message | Within 5 seconds, at most 1 KB, only `join` or `back`. Until it is valid nothing is allocated for a room |
-| Later messages | 16 KB at most, checked from the header of the frame before the content is read; text only and valid UTF-8; 30 a second and 32 KB a second; a message that holds a link is not passed on; the data has a depth limit |
+| Later messages | 16 KB at most, checked from the header of the frame before the content is read; text only and valid UTF-8; over 30 a second or 32 KB a second the message is dropped and the sender told, over ten times that it is a strike and twenty quick strikes turn the address away for ten seconds; a message that holds a link is not passed on; the data has a depth limit |
 | Codes | Fifteen consonants so that they hold no word and do not look alike; a blocklist of three letter pieces. Ten wrong codes from one address in a minute turn it away for a minute |
 | The secret of a place | 192 random bits from the operating system, compared in constant time, never in an address, never logged, kept in memory only |
 | Names | A fixed list unless the owner allows free names, then 1 to 16 characters of a small set with no `http` or `www` |

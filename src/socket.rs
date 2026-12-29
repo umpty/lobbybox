@@ -14,10 +14,8 @@ use crate::names::NameError;
 use crate::protocol::{self, Request};
 use crate::room::{Cmd, Conn, Handle, Refuse};
 
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const PING_EVERY: Duration = Duration::from_secs(20);
-const SILENCE: Duration = Duration::from_secs(50);
 const STRIKES: u32 = 20;
+const HARD: f64 = 10.0;
 
 enum Ended {
     Closed,
@@ -25,28 +23,26 @@ enum Ended {
     Dropped,
 }
 
-async fn write(socket: &mut WebSocket, message: Message) -> bool {
-    matches!(
-        timeout(WRITE_TIMEOUT, socket.send(message)).await,
-        Ok(Ok(()))
-    )
+async fn write(socket: &mut WebSocket, wait: Duration, message: Message) -> bool {
+    matches!(timeout(wait, socket.send(message)).await, Ok(Ok(())))
 }
 
-async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
+async fn close(socket: &mut WebSocket, wait: Duration, code: u16, reason: &str) {
     let frame = CloseFrame {
         code,
         reason: reason.to_string().into(),
     };
-    _ = timeout(WRITE_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
+    _ = timeout(wait, socket.send(Message::Close(Some(frame)))).await;
 }
 
-async fn refuse(socket: &mut WebSocket, kind: &str, message: &str) {
+async fn refuse(socket: &mut WebSocket, wait: Duration, kind: &str, message: &str) {
     write(
         socket,
+        wait,
         Message::Text(protocol::failure(kind, message).as_ref().into()),
     )
     .await;
-    close(socket, 1008, kind).await;
+    close(socket, wait, 1008, kind).await;
 }
 
 async fn first_request(
@@ -101,11 +97,17 @@ async fn room_for_join(
             app.stats.rooms_created.fetch_add(1, Ordering::Relaxed);
             Some(created)
         } else {
-            refuse(socket, "busy", "no more rooms can be made now").await;
+            refuse(
+                socket,
+                app.config.write_timeout,
+                "busy",
+                "no more rooms can be made now",
+            )
+            .await;
             None
         };
     };
-    room_by_code(socket, app, address, game, &text, "no such room").await
+    room_by_code(socket, app, address, game, &text, "no such room", true).await
 }
 
 async fn room_by_code(
@@ -115,13 +117,44 @@ async fn room_by_code(
     game: &str,
     text: &str,
     message: &str,
+    guess: bool,
 ) -> Option<Handle> {
     let found = crate::codes::parse(text).and_then(|code| app.hub.find(&code, game));
     if found.is_none() {
-        app.limits.fail(address, Instant::now());
-        refuse(socket, "no_room", message).await;
+        if guess {
+            app.limits.fail(address, Instant::now());
+        }
+        refuse(socket, app.config.write_timeout, "no_room", message).await;
     }
     found
+}
+
+async fn await_place(
+    socket: &mut WebSocket,
+    app: &Arc<App>,
+    address: IpAddr,
+    now: Instant,
+    reply: oneshot::Receiver<Result<u32, Refuse>>,
+) -> Option<u32> {
+    let answer = timeout(Duration::from_secs(3), reply).await;
+    if let Ok(Ok(Ok(player))) = answer {
+        return Some(player);
+    }
+    let (kind, message) = match answer {
+        Ok(Ok(Err(Refuse::Full))) => ("room_full", "the room is full"),
+        Ok(Ok(Err(Refuse::Name(NameError::Invalid)))) => {
+            ("name_invalid", "that name is not allowed")
+        }
+        Ok(Ok(Err(Refuse::Name(NameError::Taken)))) => {
+            ("name_taken", "that name is taken in this room")
+        }
+        _ => {
+            app.limits.fail(address, now);
+            ("no_room", "no such room or wrong secret")
+        }
+    };
+    refuse(socket, app.config.write_timeout, kind, message).await;
+    None
 }
 
 async fn seat(
@@ -135,6 +168,7 @@ async fn seat(
         app.stats.refused.fetch_add(1, Ordering::Relaxed);
         refuse(
             socket,
+            app.config.write_timeout,
             "too_fast",
             &format!("try again in {} seconds", denied.retry_after),
         )
@@ -147,7 +181,7 @@ async fn seat(
     let game = game.clone();
     if !app.config.games.contains_key(&game) {
         app.limits.fail(address, now);
-        refuse(socket, "no_game", "no such game").await;
+        refuse(socket, app.config.write_timeout, "no_game", "no such game").await;
         return None;
     }
     let (outbox_tx, outbox) = mpsc::channel(app.config.outbox);
@@ -179,6 +213,7 @@ async fn seat(
                 &game,
                 &code,
                 "no such room or wrong secret",
+                false,
             )
             .await?;
             (
@@ -196,27 +231,16 @@ async fn seat(
         .await
         .is_err()
     {
-        refuse(socket, "busy", "the room does not answer").await;
+        refuse(
+            socket,
+            app.config.write_timeout,
+            "busy",
+            "the room does not answer",
+        )
+        .await;
         return None;
     }
-    let answer = timeout(Duration::from_secs(3), reply_rx).await;
-    let Ok(Ok(Ok(player))) = answer else {
-        let (kind, message) = match answer {
-            Ok(Ok(Err(Refuse::Full))) => ("room_full", "the room is full"),
-            Ok(Ok(Err(Refuse::Name(NameError::Invalid)))) => {
-                ("name_invalid", "that name is not allowed")
-            }
-            Ok(Ok(Err(Refuse::Name(NameError::Taken)))) => {
-                ("name_taken", "that name is taken in this room")
-            }
-            _ => {
-                app.limits.fail(address, now);
-                ("no_room", "no such room or wrong secret")
-            }
-        };
-        refuse(socket, kind, message).await;
-        return None;
-    };
+    let player = await_place(socket, app, address, now, reply_rx).await?;
     app.stats.joins.fetch_add(1, Ordering::Relaxed);
     Some(Seated {
         handle,
@@ -227,9 +251,15 @@ async fn seat(
 }
 
 pub(crate) async fn run(mut socket: WebSocket, app: Arc<App>, address: IpAddr) {
+    app.stats.sockets.fetch_add(1, Ordering::Relaxed);
+    talk_to(&mut socket, &app, address).await;
+    app.stats.sockets.fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn talk_to(socket: &mut WebSocket, app: &Arc<App>, address: IpAddr) {
     let request = match timeout(
         app.config.join_timeout,
-        first_request(&mut socket, app.config.pre_join_max),
+        first_request(socket, app.config.pre_join_max),
     )
     .await
     {
@@ -237,18 +267,24 @@ pub(crate) async fn run(mut socket: WebSocket, app: Arc<App>, address: IpAddr) {
         Ok(Err(("closed", _))) => return,
         Ok(Err((kind, message))) => {
             app.limits.fail(address, Instant::now());
-            refuse(&mut socket, kind, message).await;
+            refuse(socket, app.config.write_timeout, kind, message).await;
             return;
         }
         Err(_) => {
-            refuse(&mut socket, "too_slow", "no first message").await;
+            refuse(
+                socket,
+                app.config.write_timeout,
+                "too_slow",
+                "no first message",
+            )
+            .await;
             return;
         }
     };
-    let Some(mut seated) = seat(&mut socket, &app, address, request).await else {
+    let Some(mut seated) = seat(socket, app, address, request).await else {
         return;
     };
-    let ended = talk(&mut socket, &app, address, &mut seated).await;
+    let ended = talk(socket, app, address, &mut seated).await;
     match ended {
         Ended::Left => {
             _ = timeout(
@@ -259,7 +295,7 @@ pub(crate) async fn run(mut socket: WebSocket, app: Arc<App>, address: IpAddr) {
                 }),
             )
             .await;
-            close(&mut socket, 1000, "left").await;
+            close(socket, app.config.write_timeout, 1000, "left").await;
         }
         Ended::Closed => {
             _ = timeout(
@@ -271,7 +307,7 @@ pub(crate) async fn run(mut socket: WebSocket, app: Arc<App>, address: IpAddr) {
             )
             .await;
         }
-        Ended::Dropped => close(&mut socket, 1013, "dropped").await,
+        Ended::Dropped => close(socket, app.config.write_timeout, 1013, "dropped").await,
     }
 }
 
@@ -279,46 +315,67 @@ fn amount(length: usize) -> f64 {
     f64::from(u32::try_from(length).unwrap_or(u32::MAX))
 }
 
-struct Pace {
+pub(crate) struct Pace {
     messages: Bucket,
     bytes: Bucket,
+    flood_messages: Bucket,
+    flood_bytes: Bucket,
     strikes: u32,
     last_strike: Instant,
     last_notice: Option<Instant>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pass {
+    Fine,
+    Slowed,
+    Flood,
+}
+
 impl Pace {
-    fn new(app: &App, now: Instant) -> Self {
-        let rate = f64::from(app.config.rate);
-        let byte_rate = f64::from(app.config.bytes_per_second);
+    pub(crate) fn new(rate: u32, bytes_per_second: u32, max_message: usize, now: Instant) -> Self {
+        let rate = f64::from(rate);
+        let byte_rate = f64::from(bytes_per_second);
+        let biggest = amount(max_message);
         Self {
             messages: Bucket::new(rate, rate * 2.0, now),
-            bytes: Bucket::new(
-                byte_rate,
-                (byte_rate * 4.0).max(amount(app.config.max_message)),
-                now,
-            ),
+            bytes: Bucket::new(byte_rate, (byte_rate * 4.0).max(biggest), now),
+            flood_messages: Bucket::new(rate * HARD, rate * HARD * 2.0, now),
+            flood_bytes: Bucket::new(byte_rate * HARD, (byte_rate * HARD * 4.0).max(biggest), now),
             strikes: 0,
             last_strike: now,
             last_notice: None,
         }
     }
 
-    fn allows(&mut self, length: usize, now: Instant) -> bool {
-        let fits = self.messages.take(now) && self.bytes.take_many(amount(length), now);
-        if fits && now.duration_since(self.last_strike) > Duration::from_secs(5) {
+    pub(crate) fn allows(&mut self, length: usize, now: Instant) -> Pass {
+        let size = amount(length);
+        let calm_messages = self.messages.take(now);
+        let calm_bytes = self.bytes.take_many(size, now);
+        let flood_messages = self.flood_messages.take(now);
+        let flood_bytes = self.flood_bytes.take_many(size, now);
+        if !(flood_messages && flood_bytes) {
+            return Pass::Flood;
+        }
+        if !(calm_messages && calm_bytes) {
+            return Pass::Slowed;
+        }
+        if now.duration_since(self.last_strike) > Duration::from_secs(5) {
             self.strikes = 0;
         }
-        fits
+        Pass::Fine
     }
 
-    fn strike(&mut self, now: Instant) -> bool {
+    pub(crate) fn strike(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.last_strike) > Duration::from_secs(5) {
+            self.strikes = 0;
+        }
         self.strikes += 1;
         self.last_strike = now;
         self.strikes >= STRIKES
     }
 
-    fn notice_due(&mut self, now: Instant) -> bool {
+    pub(crate) fn notice_due(&mut self, now: Instant) -> bool {
         let due = self
             .last_notice
             .is_none_or(|before| now.duration_since(before) > Duration::from_secs(1));
@@ -335,7 +392,7 @@ enum Verdict {
     End(Ended),
 }
 
-fn judge(app: &App, seated: &Seated, text: &str) -> Verdict {
+fn judge(allow_links: bool, seated: &Seated, text: &str) -> Verdict {
     match protocol::parse(text) {
         Ok(Request::Leave) => Verdict::End(Ended::Left),
         Ok(Request::Send { to, data }) => {
@@ -343,9 +400,7 @@ fn judge(app: &App, seated: &Seated, text: &str) -> Verdict {
                 serde_json::from_str::<Value>(data.get()).map(|value| protocol::has_link(&value));
             match linked {
                 Err(_) => Verdict::Complain("bad_message", "the data is not valid"),
-                Ok(true) if !app.config.allow_links => {
-                    Verdict::Complain("link", "links are not passed on")
-                }
+                Ok(true) if !allow_links => Verdict::Complain("link", "links are not passed on"),
                 Ok(_) => {
                     let command = Cmd::Send {
                         player: seated.player,
@@ -377,20 +432,28 @@ async fn talk(
     seated: &mut Seated,
 ) -> Ended {
     let started = Instant::now();
-    let mut pace = Pace::new(app, started);
+    let wait = app.config.write_timeout;
+    let mut pace = Pace::new(
+        app.config.rate,
+        app.config.bytes_per_second,
+        app.config.max_message,
+        started,
+    );
     let mut last_heard = started;
-    let mut ticker = interval(PING_EVERY);
+    let mut ticker = interval(app.config.ping_every);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             outgoing = seated.outbox.recv() => {
                 let Some(text) = outgoing else { return Ended::Dropped };
-                if !write(socket, Message::Text(text.as_ref().into())).await {
+                if !write(socket, wait, Message::Text(text.as_ref().into())).await {
                     return Ended::Closed;
                 }
             }
             _ = ticker.tick() => {
-                if last_heard.elapsed() > SILENCE || !write(socket, Message::Ping(Vec::new().into())).await {
+                if last_heard.elapsed() > app.config.silence
+                    || !write(socket, wait, Message::Ping(Vec::new().into())).await
+                {
                     return Ended::Closed;
                 }
             }
@@ -401,32 +464,168 @@ async fn talk(
                     Message::Text(text) => text,
                     Message::Ping(_) | Message::Pong(_) => continue,
                     Message::Binary(_) => {
-                        close(socket, 1003, "text only").await;
+                        close(socket, wait, 1003, "text only").await;
                         return Ended::Closed;
                     }
                     Message::Close(_) => return Ended::Closed,
                 };
                 let now = Instant::now();
-                let (kind, message) = if pace.allows(text.len(), now) {
-                    match judge(app, seated, &text) {
+                let (kind, message) = match pace.allows(text.len(), now) {
+                    Pass::Fine => match judge(app.config.allow_links, seated, &text) {
                         Verdict::Fine => continue,
                         Verdict::End(ended) => return ended,
-                        Verdict::Complain(kind, message) => (kind, message),
+                        Verdict::Complain(kind, message) => {
+                            if pace.strike(now) {
+                                return banned(socket, app, address, now).await;
+                            }
+                            (kind, message)
+                        }
+                    },
+                    Pass::Slowed => ("rate", "slow down: that message was dropped"),
+                    Pass::Flood => {
+                        if pace.strike(now) {
+                            return banned(socket, app, address, now).await;
+                        }
+                        ("rate", "slow down: that message was dropped")
                     }
-                } else {
-                    ("rate", "too many messages")
                 };
-                if pace.strike(now) {
-                    app.limits.ban(address, now);
-                    close(socket, 1008, "too fast").await;
-                    return Ended::Closed;
-                }
                 if (kind != "rate" || pace.notice_due(now))
-                    && !write(socket, Message::Text(protocol::failure(kind, message).as_ref().into())).await
+                    && !write(
+                        socket,
+                        wait,
+                        Message::Text(protocol::failure(kind, message).as_ref().into()),
+                    )
+                    .await
                 {
                     return Ended::Closed;
                 }
             }
         }
+    }
+}
+
+async fn banned(socket: &mut WebSocket, app: &Arc<App>, address: IpAddr, now: Instant) -> Ended {
+    app.limits.ban(address, now, app.config.strike_ban);
+    close(socket, app.config.write_timeout, 1008, "too fast").await;
+    Ended::Closed
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, AtomicU64};
+    use std::time::Instant as Clock;
+
+    use super::*;
+    use crate::room::Meta;
+
+    fn seated(capacity: usize) -> (Seated, mpsc::Receiver<Cmd>) {
+        let (commands, inbox) = mpsc::channel(capacity);
+        let meta = Arc::new(Meta {
+            game: "g".into(),
+            code: "BCDF".into(),
+            public: false,
+            max: 8,
+            players: AtomicU32::new(0),
+            present: AtomicU32::new(0),
+            messages: AtomicU64::new(0),
+            created: Clock::now(),
+        });
+        let (_outbox_tx, outbox) = mpsc::channel(1);
+        (
+            Seated {
+                handle: Handle { commands, meta },
+                player: 1,
+                conn: 1,
+                outbox,
+            },
+            inbox,
+        )
+    }
+
+    fn send(text: &str) -> String {
+        format!("{{\"t\":\"send\",\"data\":{text}}}")
+    }
+
+    #[test]
+    fn a_message_that_does_not_fit_in_front_of_the_room_is_told() {
+        let (seated, _inbox) = seated(1);
+        assert!(matches!(judge(false, &seated, &send("1")), Verdict::Fine));
+        match judge(false, &seated, &send("2")) {
+            Verdict::Complain(kind, _) => assert_eq!(kind, "busy"),
+            _ => panic!("a full queue is told to the sender"),
+        }
+    }
+
+    #[test]
+    fn a_room_that_is_gone_ends_the_socket() {
+        let (seated, inbox) = seated(1);
+        drop(inbox);
+        assert!(matches!(
+            judge(false, &seated, &send("1")),
+            Verdict::End(Ended::Dropped)
+        ));
+    }
+
+    #[test]
+    fn links_and_mistakes_are_complaints_and_leave_ends() {
+        let (seated, _inbox) = seated(4);
+        assert!(matches!(
+            judge(false, &seated, &send("\"http://x\"")),
+            Verdict::Complain("link", _)
+        ));
+        assert!(matches!(
+            judge(true, &seated, &send("\"http://x\"")),
+            Verdict::Fine
+        ));
+        assert!(matches!(
+            judge(false, &seated, "nonsense"),
+            Verdict::Complain("bad_message", _)
+        ));
+        assert!(matches!(
+            judge(false, &seated, "{\"t\":\"leave\"}"),
+            Verdict::End(Ended::Left)
+        ));
+    }
+
+    fn pace() -> (Pace, Clock) {
+        let now = Clock::now();
+        (Pace::new(10, 10_000, 1024, now), now)
+    }
+
+    #[test]
+    fn going_over_the_rate_is_slowed_and_only_a_flood_counts_as_a_strike() {
+        let (mut pace, now) = pace();
+        let passes: Vec<Pass> = (0..30).map(|_| pace.allows(10, now)).collect();
+        assert!(passes[..20].iter().all(|pass| *pass == Pass::Fine));
+        assert!(passes[20..].iter().all(|pass| *pass == Pass::Slowed));
+        let flood: Vec<Pass> = (0..300).map(|_| pace.allows(10, now)).collect();
+        assert!(flood.contains(&Pass::Flood));
+    }
+
+    #[test]
+    fn strikes_start_again_after_a_quiet_time() {
+        let (mut pace, now) = pace();
+        for _ in 0..19 {
+            assert!(!pace.strike(now));
+        }
+        assert!(
+            !pace.strike(now + Duration::from_secs(6)),
+            "twenty strikes with a pause are not a ban"
+        );
+        let mut late = now + Duration::from_secs(6);
+        let mut banned = false;
+        for _ in 0..25 {
+            banned = pace.strike(late);
+            late += Duration::from_millis(10);
+        }
+        assert!(banned, "twenty quick ones are");
+    }
+
+    #[test]
+    fn notices_are_given_once_a_second() {
+        let (mut pace, now) = pace();
+        assert!(pace.notice_due(now));
+        assert!(!pace.notice_due(now + Duration::from_millis(500)));
+        assert!(pace.notice_due(now + Duration::from_millis(1500)));
     }
 }
