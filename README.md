@@ -4,8 +4,6 @@
 
 Rooms and high scores for small browser games from one program and a few lines of JavaScript.
 
-Not released yet.
-
 ## Install and update
 
 Linux and macOS:
@@ -14,7 +12,7 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- lobbybox
 ```
 
-Run the same command again to update. With Homebrew: `brew install umpty/tap/lobbybox` and `brew upgrade`. As a container: see below. There is no Windows build. Before the first release, build it with `cargo build --release`: the program is `target/release/lobbybox`.
+Run the same command again to update. With Homebrew: `brew install umpty/tap/lobbybox` and `brew upgrade`. As a container: see below. There is no Windows build.
 
 ## Usage
 
