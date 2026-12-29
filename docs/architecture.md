@@ -27,7 +27,7 @@ Scores: game, name, value, time (seconds since 1970), in one table of SQLite wit
 
 ## Flows
 
-Join: socket task reads the first message (limited), takes a place at the bucket of the address, finds or makes a room (a slot per address), sends `join` to the room and waits for its answer; the room sends `joined` to the new outbox before it tells the others. Coming back: the room finds the player by the secret, swaps the outbox (the old one is dropped, which closes the old socket) and tells the others. Losing a connection: the socket task tells the room, the room marks the player away, passes on the host role at once, and removes the player when the hold time ends. When nobody is present the room sleeps: every place is kept until the sleep time ends, at most 200 rooms sleep, and the one that has slept longest goes first, also to make way for a new room of its address or of a full table. A room that everybody left is removed at once.
+Join: socket task reads the first message (limited), takes a place at the bucket of the address, finds or makes a room (a slot per address), sends `join` to the room and waits for its answer; the room sends `joined` to the new outbox before it tells the others. Coming back: the room finds the player by the secret, swaps the outbox (the old one is dropped, which closes the old socket) and tells the others. Losing a connection: the socket task tells the room, the room marks the player away, passes on the host role at once, and removes the player when the hold time ends. When nobody is present the room sleeps: every place is kept until the sleep time ends, at most 200 rooms sleep, and the one that has slept longest goes first, also to make way for a new room of its address or of a full table. A room that everybody left is removed at once. In a full room a newcomer gets the place that has been empty longest and longer than the hold time, never the maker's. After a gap shorter than the hold time the other places end when they would have ended.
 
 Messages: the library numbers what has to arrive, the room passes each number once and in order and confirms it, and the library sends again what was not confirmed. A message that is refused for good uses up its number. The line and the place are kept in the session storage of the tab, so both survive a reload.
 
@@ -37,7 +37,7 @@ See the entry points in [brief.md](brief.md). The assets are the availability of
 
 ## Constraints
 
-Linux and macOS. Budgets in [brief.md](brief.md), measured in a container of one processor.
+Linux and macOS. Budgets in [brief.md](brief.md), for one processor.
 
 ## Design tokens
 

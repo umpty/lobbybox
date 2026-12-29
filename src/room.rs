@@ -11,12 +11,15 @@ use crate::names::{self, NameError};
 use crate::protocol::{self, JoinedView, Member, To};
 use crate::util::{hex, random_bytes, same_secret};
 
+const MAKER: u32 = 1;
+
 pub(crate) struct Meta {
     pub(crate) game: String,
     pub(crate) code: String,
     pub(crate) public: bool,
     pub(crate) max: u32,
     pub(crate) players: AtomicU32,
+    pub(crate) taken: AtomicU32,
     pub(crate) present: AtomicU32,
     pub(crate) messages: AtomicU64,
     pub(crate) sleeping_since: std::sync::atomic::AtomicI64,
@@ -93,10 +96,12 @@ struct Player {
     secret: String,
     conn: Option<Conn>,
     keep_until: Option<Clock>,
+    away_since: Option<Clock>,
     last_n: u64,
 }
 
 struct Room {
+    slept_at: Option<Clock>,
     asleep: bool,
     on_sleep: Box<dyn Fn() + Send>,
     loaned_from: Option<u32>,
@@ -125,6 +130,7 @@ pub(crate) fn spawn(
         public,
         max,
         players: AtomicU32::new(0),
+        taken: AtomicU32::new(0),
         present: AtomicU32::new(0),
         messages: AtomicU64::new(0),
         sleeping_since: std::sync::atomic::AtomicI64::new(0),
@@ -133,6 +139,7 @@ pub(crate) fn spawn(
     let (commands, inbox) = mpsc::channel(settings.inbox);
     let room = Room {
         asleep: false,
+        slept_at: None,
         on_sleep: Box::new(on_sleep),
         meta: Arc::clone(&meta),
         settings,
@@ -184,10 +191,19 @@ impl Room {
             .iter()
             .filter(|player| player.conn.is_some())
             .count();
-        self.meta.players.store(
-            u32::try_from(self.players.len()).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
+        let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let now = Clock::now();
+        let free = self
+            .players
+            .iter()
+            .filter(|player| self.free_from(player).is_some_and(|from| from <= now))
+            .count();
+        self.meta
+            .players
+            .store(count(self.players.len()), Ordering::Relaxed);
+        self.meta
+            .taken
+            .store(count(self.players.len() - free), Ordering::Relaxed);
         self.meta
             .present
             .store(u32::try_from(here).unwrap_or(u32::MAX), Ordering::Relaxed);
@@ -293,8 +309,10 @@ impl Room {
     }
 
     fn join(&mut self, conn: Conn, name: Option<&str>) -> Result<u32, Refuse> {
+        let nobody_was_here = self.players.iter().all(|player| player.conn.is_none());
         if u32::try_from(self.players.len()).unwrap_or(u32::MAX) >= self.meta.max {
-            return Err(Refuse::Full);
+            let gone = self.longest_gone(Clock::now()).ok_or(Refuse::Full)?;
+            self.remove(gone);
         }
         let name = names::resolve(name, self.settings.free_names, |candidate| {
             self.players.iter().any(|player| player.name == candidate)
@@ -308,8 +326,12 @@ impl Room {
             secret: hex(&random_bytes::<24>()),
             conn: Some(conn),
             keep_until: None,
+            away_since: None,
             last_n: 0,
         });
+        if nobody_was_here {
+            self.wake();
+        }
         let index = self.players.len() - 1;
         self.fix_host(false);
         let welcome = self.snapshot(index, false);
@@ -327,11 +349,16 @@ impl Room {
         }
         let index = found.ok_or(Refuse::NoRoomOrSecret)?;
         let id = self.players[index].id;
+        let nobody_was_here = self.players.iter().all(|player| player.conn.is_none());
         if let Some(old) = self.players[index].conn.as_ref() {
             _ = old.outbox.try_send(protocol::replaced());
         }
         self.players[index].conn = Some(conn);
         self.players[index].keep_until = None;
+        self.players[index].away_since = None;
+        if nobody_was_here {
+            self.wake();
+        }
         if self.loaned_from == Some(id) {
             self.loaned_from = None;
             self.host = id;
@@ -374,7 +401,9 @@ impl Room {
         if self.players[index].conn.take().is_none() {
             return;
         }
-        self.players[index].keep_until = Some(Clock::now() + self.settings.hold);
+        let now = Clock::now();
+        self.players[index].keep_until = Some(now + self.settings.hold);
+        self.players[index].away_since = Some(now);
         let id = self.players[index].id;
         self.broadcast(None, &protocol::event("away", id, None));
         self.fix_host(true);
@@ -382,13 +411,51 @@ impl Room {
     }
 
     fn sleep_if_empty(&mut self) {
-        if self.players.is_empty() || self.players.iter().any(|player| player.conn.is_some()) {
+        if self.slept_at.is_some()
+            || self.players.is_empty()
+            || self.players.iter().any(|player| player.conn.is_some())
+        {
             return;
         }
-        let until = Clock::now() + self.settings.sleep;
+        let now = Clock::now();
+        self.slept_at = Some(now);
         for player in &mut self.players {
+            let until = now + self.settings.sleep;
             player.keep_until = Some(player.keep_until.map_or(until, |old| old.max(until)));
         }
+    }
+
+    /// Somebody is here again. After a gap shorter than the hold nothing has changed for the
+    /// others: their places end when they would have ended. The place of the maker always waits.
+    fn wake(&mut self) {
+        let Some(slept_at) = self.slept_at.take() else {
+            return;
+        };
+        if Clock::now().duration_since(slept_at) >= self.settings.hold {
+            return;
+        }
+        for player in &mut self.players {
+            if let Some(away_since) = player.away_since.filter(|_| player.id != MAKER) {
+                player.keep_until = Some(away_since + self.settings.hold);
+            }
+        }
+    }
+
+    /// When a place may go to a newcomer who finds the room full.
+    fn free_from(&self, player: &Player) -> Option<Clock> {
+        player
+            .away_since
+            .filter(|_| player.id != MAKER)
+            .map(|since| since + self.settings.hold)
+    }
+
+    fn longest_gone(&self, now: Clock) -> Option<u32> {
+        self.players
+            .iter()
+            .filter_map(|player| Some((self.free_from(player)?, player.id)))
+            .filter(|(from, _)| *from <= now)
+            .min()
+            .map(|(_, id)| id)
     }
 
     fn remove(&mut self, id: u32) {
@@ -449,9 +516,14 @@ impl Room {
         if self.players.is_empty() {
             return Some(Clock::from_std(self.meta.created) + Duration::from_secs(10));
         }
+        let now = Clock::now();
         self.players
             .iter()
-            .filter_map(|player| player.keep_until)
+            .flat_map(|player| {
+                let free_from = self.free_from(player).filter(|from| *from > now);
+                [player.keep_until, free_from]
+            })
+            .flatten()
             .min()
     }
 

@@ -199,7 +199,7 @@ impl Hub {
 fn listed(meta: &Meta) -> Listed {
     Listed {
         code: meta.code.clone(),
-        players: meta.players.load(Ordering::Relaxed),
+        players: meta.taken.load(Ordering::Relaxed),
         max: meta.max,
     }
 }
