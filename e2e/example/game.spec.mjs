@@ -23,25 +23,29 @@ async function pair(browser) {
   return { first, second, code };
 }
 
-test("two players join by code, race and see the scores", async ({ browser }) => {
+const taps = { chromium: [5, 3], firefox: [9, 7], webkit: [13, 11] };
+
+test("two players join by code, race and see the scores", async ({ browser, browserName }) => {
+  // All engines share one server and names repeat, so each one scores above the one before.
+  const [more, fewer] = taps[browserName];
   const { first, second } = await pair(browser);
   await expect(first.locator("#begin")).toBeVisible();
   await expect(second.locator("#begin")).toBeHidden();
   await first.getByRole("button", { name: "Start" }).click();
   await expect(first.locator("#tap")).toBeEnabled();
   await expect(second.locator("#tap")).toBeEnabled();
-  for (let tap = 0; tap < 5; tap += 1) await first.locator("#tap").click();
-  for (let tap = 0; tap < 3; tap += 1) await second.locator("#tap").click();
-  await expect(second.locator("#players li").first().locator("b")).toHaveText("5");
-  await expect(first.locator("#clock")).toHaveText("5 taps", { timeout: 10000 });
-  await expect(second.locator("#clock")).toHaveText("3 taps", { timeout: 10000 });
+  for (let tap = 0; tap < more; tap += 1) await first.locator("#tap").click();
+  for (let tap = 0; tap < fewer; tap += 1) await second.locator("#tap").click();
+  await expect(second.locator("#players li").first().locator("b")).toHaveText(`${more}`);
+  await expect(first.locator("#clock")).toHaveText(`${more} taps`, { timeout: 10000 });
+  await expect(second.locator("#clock")).toHaveText(`${fewer} taps`, { timeout: 10000 });
   const names = [await first.evaluate(() => window.room.name), await second.evaluate(() => window.room.name)];
   await expect
     .poll(async () => {
       const top = await first.evaluate(() => lobby.top("taprace", { days: 7, limit: 100 }));
       return names.map((name) => top.scores.find((entry) => entry.name === name)?.value);
     }, { timeout: 10000 })
-    .toEqual([5, 3]);
+    .toEqual([more, fewer]);
   await first.context().close();
   await second.context().close();
 });
